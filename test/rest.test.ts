@@ -257,7 +257,9 @@ test('rest: search, entities, facts about an entity, facts at an instant', async
     assert.equal(groups.body.default_group, 'teamA');
     assert.deepEqual(
       groups.body.groups.map((g: Record<string, unknown>) => ({ ...g, last_episode_at: typeof g.last_episode_at })),
-      [{ group_id: 'teamA', role: 'writer', entities: 3, facts: 2, active_facts: 1, episodes: 2, failed_episodes: 0, last_episode_at: 'string' }],
+      [{ group_id: 'teamA', role: 'writer', entities: 3, facts: 2, active_facts: 1, episodes: 2, failed_episodes: 0,
+        search_profile:'balanced', profile_source:'server', token_profile:'inherit', project_profile:'inherit', min_cosine:0.30,
+        last_episode_at: 'string' }],
     );
     assert.equal(typeof (await api(srv.base, 'GET', '/v1/status', tok)).body.timezone, 'string');
   } finally {
@@ -446,4 +448,69 @@ test('rest: a non-JSON body or a browser origin is refused before anything is st
   } finally {
     await srv.close();
   }
+});
+
+test('legacy feed: page through tied entity timestamps and distinguish untagged and withdrawn notes', async () => {
+  const srv = await startServer({sourceViews:true});
+  try {
+    const createdAt = new Date('2025-01-01T00:00:00Z');
+    for (let i=0; i<203; i++) {
+      await srv.zep.store.upsertEntity({
+        type:'entity', groupId:'teamA', uuid:crypto.randomUUID(), name:'Item '+i,
+        labels:[], attributes:{}, summary:'', createdAt,
+      });
+    }
+    for (const status of ['processed','failed','forgotten'] as const) {
+      await srv.zep.store.addEpisode({
+        type:'episode', groupId:'teamA', uuid:crypto.randomUUID(), name:'Legacy',
+        source:'text', sourceDescription:'user input', content:'Example', createdAt, validAt:createdAt, status,
+      });
+    }
+    const get = async (path:string) => (await api(srv.base,'GET','/v1/'+path,{token:'tokA'})).body;
+    const first = await get('entities?limit=200');
+    const last = await get('entities?offset=200&limit=200');
+    assert.equal(first.total,203);
+    assert.equal(last.entities.length,3);
+    assert.equal(new Set([...first.entities,...last.entities].map(e=>e.uuid)).size,203);
+    assert.equal((await get('entities?query=Item%20202&offset=0')).total,1);
+    const [group] = (await get('groups')).groups;
+    assert.equal(group.unknown_source,2);
+    assert.equal(group.forgotten_episodes,1);
+    assert.deepEqual(group.sources,[]);
+    assert.equal((await get('entities?sources=')).total,0);
+  } finally { await srv.close(); }
+});
+
+test('episode filters and counts apply to all authorized pages before slicing', async () => {
+  const srv = await startServer();
+  try {
+    const get = async (q: string) => (await api(srv.base, 'GET', '/v1/episodes?' + q, { token: 'tokA' })).body;
+    for (let i=0; i<104; i++) {
+      const date = new Date(Date.UTC(2026,0,1,0,i));
+      await srv.zep.store.addEpisode({
+        type:'episode', uuid:crypto.randomUUID(), groupId:i===0?'teamB':'teamA', name:'Sample',
+        content:'Row '+i, source:'text', sourceDescription:'user input', validAt:date, createdAt:date,
+        status:i<2?'failed':i===2?'forgotten':'processed',
+        sourceRef:i<=2?{path:'docs/check.md',jobId:'job-'+i}:undefined,
+      });
+    }
+    const all = await get('limit=100');
+    assert.equal(all.total,103);
+    assert.equal(all.episodes.length,100);
+    assert.deepEqual(all.counts,{processed:101,failed:1,forgotten:1,pending:0});
+    assert.equal((await get('status=failed')).episodes[0].content,'Row 1');
+    const filtered = await get('query=CHECK.md&status=forgotten&reference=job_id');
+    assert.equal(filtered.total,1);
+    assert.equal(filtered.counts.failed,1);
+    assert.equal(filtered.episodes[0].source_ref.job_id,'job-2');
+    assert.equal((await get('query=job-0')).total,0);
+    assert.equal((await get('reference=none')).total,101);
+    assert.equal((await get('as_of=2026-01-01T00:01:30Z')).total,1);
+    assert.equal((await get('sources=&status=failed')).failed_in_group,0);
+    const {client}=await connect(srv.base,'tokA');
+    const result=await call(client,'list_episodes',{reference:'path',status:'failed'});
+    assert.equal(result.structured.total,1);
+    assert.equal(result.structured.episodes[0].source_ref.path,'docs/check.md');
+    await client.close();
+  } finally { await srv.close(); }
 });

@@ -1,11 +1,12 @@
 import { Pool, type PoolClient } from 'pg';
-import { isFactActive, type EntityEdge, type EntityNode, type EpisodicNode, type UUID } from '../model/types.js';
+import { isFactActive, type EntityEdge, type EntityNode, type EpisodicNode, type SourceRef, type UUID } from '../model/types.js';
 import { bm25TermScores, tokenize, type Bm25Corpus } from '../search/retrieval.js';
-import type { FailedEpisodes, GraphStore } from './memory-store.js';
+import type { EpisodeSource, FailedEpisodes, GraphStore, ViewSnapshot } from './memory-store.js';
 import { PostgresAccessStore } from './access-store.js';
 
 export interface PostgresStoreOptions {
   connectionString?: string;
+  readOnly?: boolean;
   /** embedding dimension — must match the configured embedder */
   embeddingDims?: number;
   /**
@@ -38,6 +39,7 @@ const KEYWORD_STATS_SAMPLE = 10_000;
  */
 export class PostgresStore implements GraphStore {
   private pool: Pool;
+  private readonly readOnly: boolean;
   /** set only on the view transaction() hands out: its queries share one connection */
   private client?: PoolClient;
 
@@ -49,6 +51,7 @@ export class PostgresStore implements GraphStore {
   private ready: Promise<void> | null = null;
 
   constructor(opts: PostgresStoreOptions = {}) {
+    this.readOnly = !!opts.readOnly;
     this.embeddingDims = opts.embeddingDims ?? Number(process.env.MINIZEP_EMBED_DIMS ?? 1024);
     this.schema = opts.schema ?? process.env.MINIZEP_DB_SCHEMA ?? 'public';
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(this.schema)) {
@@ -63,7 +66,8 @@ export class PostgresStore implements GraphStore {
       // pgvector `vector` type and its operators live where the extension was
       // created. Doing this here (rather than in a connect handler) avoids
       // racing an unawaited SET against the first real query.
-      options: `-c search_path=${this.schema},public`,
+      options: `-c search_path=${this.schema},public` +
+        (this.readOnly ? ' -c default_transaction_read_only=on -c statement_timeout=12000' : ''),
     });
   }
 
@@ -73,6 +77,11 @@ export class PostgresStore implements GraphStore {
   private ensure(): Promise<void> {
     if (!this.ready) {
       this.ready = (async () => {
+        if (this.readOnly) {
+          const {rows} = await this.pool.query('SHOW transaction_read_only');
+          if (rows[0]?.transaction_read_only !== 'on') throw new Error('read-only connection required');
+          return;
+        }
         const dims = this.embeddingDims;
         await this.pool.query(`CREATE SCHEMA IF NOT EXISTS ${this.schema}`);
         if (!Number.isInteger(dims) || dims < 1 || dims > 16000) {
@@ -91,7 +100,13 @@ export class PostgresStore implements GraphStore {
             status TEXT,
             error TEXT,
             content_hash TEXT,
-            attempts INT NOT NULL DEFAULT 0
+            attempts INT NOT NULL DEFAULT 0,
+            source_ref JSONB
+          );
+          CREATE TABLE IF NOT EXISTS mz_source_views (
+            group_id TEXT NOT NULL, view_key TEXT NOT NULL, note_count INT NOT NULL,
+            digest TEXT NOT NULL, graph TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (group_id,view_key)
           );
           CREATE INDEX IF NOT EXISTS episodes_group_hash ON episodes (group_id, content_hash);
 
@@ -135,7 +150,9 @@ export class PostgresStore implements GraphStore {
             ON facts USING hnsw (fact_embedding vector_cosine_ops);
         `);
         await this.migrateSearchText();
-        await this.migrateEpisodeAttempts();
+        await this.migrateEpisodeColumn('attempts', 'INT NOT NULL DEFAULT 0');
+        await this.migrateEpisodeColumn('source_ref', 'JSONB');
+        await this.migrateEpisodeColumn('writer', 'JSONB');
 
         // CREATE TABLE IF NOT EXISTS silently keeps an existing column's vector
         // dimension, so a model change would otherwise surface as a confusing
@@ -165,7 +182,7 @@ export class PostgresStore implements GraphStore {
 
   /** Users, grants and tokens (access-store.ts), kept in this database and schema, on this pool. */
   accessStore(): PostgresAccessStore {
-    return new PostgresAccessStore(this.pool, this.schema);
+    return new PostgresAccessStore(this.pool, this.schema, this.readOnly);
   }
 
   /** Dimension of the existing embedding column, or null when the table is new. */
@@ -243,18 +260,19 @@ export class PostgresStore implements GraphStore {
   }
 
   /**
-   * episodes.attempts (the retry counter) on a table created before it
-   * existed. The catalog is read first, so a usual start takes no lock; the
-   * ALTER is idempotent, so processes starting together cannot trip on it.
+   * An episodes column added after the table was first created (attempts, the
+   * retry counter; source_ref). The catalog is read first, so a usual start
+   * takes no lock; the ALTER is idempotent, so processes starting together
+   * cannot trip on it. `column` and `type` are constants of this file.
    */
-  private async migrateEpisodeAttempts(): Promise<void> {
+  private async migrateEpisodeColumn(column: string, type: string): Promise<void> {
     const r = await this.pool.query(
       `SELECT 1 FROM pg_attribute
-        WHERE attrelid = to_regclass($1) AND attname = 'attempts' AND NOT attisdropped`,
-      [`${this.schema}.episodes`],
+        WHERE attrelid = to_regclass($1) AND attname = $2 AND NOT attisdropped`,
+      [`${this.schema}.episodes`, column],
     );
     if (r.rows.length > 0) return;
-    await this.pool.query('ALTER TABLE episodes ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0');
+    await this.pool.query(`ALTER TABLE episodes ADD COLUMN IF NOT EXISTS ${column} ${type}`);
   }
 
   /** Whether search_text is complete; `column` says if it exists at all. */
@@ -312,7 +330,7 @@ export class PostgresStore implements GraphStore {
    */
   async reset(): Promise<void> {
     await this.ensure();
-    await this.pool.query('TRUNCATE facts, entities, episodes CASCADE');
+    await this.pool.query('TRUNCATE facts, entities, episodes, mz_source_views CASCADE');
   }
 
   private vec(embedding?: number[]): string | null {
@@ -339,7 +357,7 @@ export class PostgresStore implements GraphStore {
     const tx = Object.create(this) as PostgresStore;
     tx.client = client;
     try {
-      await client.query('BEGIN');
+      await client.query(this.readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
       const result = await fn(tx);
       await client.query('COMMIT');
       return result;
@@ -351,15 +369,71 @@ export class PostgresStore implements GraphStore {
     }
   }
 
+  async readViewSnapshot(group: string, key: string): Promise<ViewSnapshot | undefined> {
+    await this.ensure();
+    const r = await this.db.query(
+      'SELECT note_count AS length, digest, graph FROM mz_source_views WHERE group_id=$1 AND view_key=$2', [group, key]);
+    return r.rows[0];
+  }
+
+  async saveViewSnapshot(group: string, key: string, ids: string[], snapshot: ViewSnapshot) {
+    if (!ids.length || this.readOnly || Buffer.byteLength(snapshot.graph)>32*1024*1024) return;
+    await this.transaction(async store=>{
+      const tx=store as PostgresStore;
+      // A concurrent deletion, transfer or withdrawal either removes the snapshot
+      // afterwards or makes the evidence check fail before it can be installed.
+      const live=await tx.db.query(
+        "SELECT uuid FROM episodes WHERE group_id=$1 AND uuid=ANY($2::uuid[]) AND status IS DISTINCT FROM 'forgotten' FOR SHARE",
+        [group,ids]);
+      if (live.rowCount!==ids.length) return;
+      await tx.db.query(`INSERT INTO mz_source_views (group_id,view_key,note_count,digest,graph)
+          VALUES ($1,$2,$3,$4,$5) ON CONFLICT (group_id,view_key) DO UPDATE
+          SET note_count=EXCLUDED.note_count,digest=EXCLUDED.digest,graph=EXCLUDED.graph,updated_at=now()`,
+        [group,key,snapshot.length,snapshot.digest,snapshot.graph]);
+      await tx.db.query(`DELETE FROM mz_source_views WHERE group_id=$1 AND view_key IN
+        (SELECT view_key FROM mz_source_views WHERE group_id=$1 ORDER BY updated_at DESC OFFSET 16)`,[group]);
+    });
+  }
+
+  async lockTransfer() {
+    if(!this.client) throw new Error('transaction required');
+    await this.db.query("SET LOCAL lock_timeout='3s'");
+    await this.db.query('LOCK TABLE episodes,entities,facts IN SHARE ROW EXCLUSIVE MODE');
+  }
+
+  async transfer(from:string,to:string,data:import('./memory-store.js').GroupData) {
+    if(!this.client) throw new Error('transaction required');
+    for (const table of ['episodes','entities','facts'] as const) {
+      const ids = data[table].map(row=>row.uuid);
+      if(!ids.length) continue;
+      const result=await this.db.query(`UPDATE ${table} SET group_id=$1 WHERE group_id=$2 AND uuid=ANY($3::uuid[])`,[to,from,ids]);
+      if(result.rowCount!==ids.length) throw new Error('group changed during transfer');
+    }
+    await this.db.query('DELETE FROM mz_source_views WHERE group_id IN ($1,$2)',[from,to]);
+  }
+
+  async replaceGroup(group: string, data: import('./memory-store.js').GroupData) {
+    await this.transaction(async store => {
+      const tx = store as PostgresStore;
+      await tx.db.query('DELETE FROM facts WHERE group_id=$1', [group]);
+      await tx.db.query('DELETE FROM entities WHERE group_id=$1', [group]);
+      await tx.db.query('DELETE FROM episodes WHERE group_id=$1', [group]);
+      await tx.db.query('DELETE FROM mz_source_views WHERE group_id=$1',[group]);
+      for (const e of data.episodes) await tx.addEpisode(e);
+      for (const n of data.entities) await tx.upsertEntity(n);
+      for (const f of data.facts) await tx.addFact(f);
+    });
+  }
+
   async addEpisode(ep: EpisodicNode): Promise<void> {
     await this.ensure();
     await this.db.query(
       `INSERT INTO episodes (uuid, group_id, name, source, source_description, content,
-                             valid_at, created_at, status, error, content_hash, attempts)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                             valid_at, created_at, status, error, content_hash, attempts, source_ref, writer)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT (uuid) DO UPDATE SET
          name = EXCLUDED.name, status = EXCLUDED.status, error = EXCLUDED.error,
-         content_hash = EXCLUDED.content_hash, attempts = EXCLUDED.attempts`,
+         content_hash = EXCLUDED.content_hash, attempts = EXCLUDED.attempts, source_ref = EXCLUDED.source_ref`,
       [
         ep.uuid,
         ep.groupId,
@@ -373,8 +447,11 @@ export class PostgresStore implements GraphStore {
         ep.error ?? null,
         ep.contentHash ?? null,
         ep.attempts ?? 0,
+        ep.sourceRef ? JSON.stringify(ep.sourceRef) : null,
+        ep.writer ?? null,
       ],
     );
+    if(ep.status==='forgotten') await this.db.query('DELETE FROM mz_source_views WHERE group_id=$1',[ep.groupId]);
   }
 
   async getEpisode(uuid: UUID): Promise<EpisodicNode | undefined> {
@@ -395,7 +472,22 @@ export class PostgresStore implements GraphStore {
 
   async removeEpisode(uuid: UUID): Promise<void> {
     await this.ensure();
-    await this.db.query('DELETE FROM episodes WHERE uuid=$1', [uuid]);
+    await this.db.query(`WITH removed AS (DELETE FROM episodes WHERE uuid=$1 RETURNING group_id)
+      DELETE FROM mz_source_views WHERE group_id IN (SELECT group_id FROM removed)`,[uuid]);
+  }
+
+  async getEpisodeSources(groupId: string, uuids: UUID[]): Promise<EpisodeSource[]> {
+    // (a string that is not a uuid would be a query error, not a miss)
+    const ids = uuids.filter((id) => UUID_RE.test(id));
+    if (ids.length === 0) return [];
+    await this.ensure();
+    const r = await this.db.query(
+      this.readOnly
+        ? "SELECT uuid, name, source_ref, to_jsonb(e)->'writer' AS writer FROM episodes e WHERE group_id=$1 AND uuid = ANY($2::uuid[])"
+        : 'SELECT uuid, name, source_ref, writer FROM episodes WHERE group_id=$1 AND uuid = ANY($2::uuid[]) AND (source_ref IS NOT NULL OR writer IS NOT NULL)',
+      [groupId, ids],
+    );
+    return r.rows.map((row) => ({ uuid: row.uuid as string, name: row.name as string, ...(row.writer && { writer: row.writer }), sourceRef: row.source_ref ?? undefined }));
   }
 
   async countFailedEpisodes(groupIds: string[] | undefined, maxAttempts: number): Promise<FailedEpisodes> {
@@ -448,10 +540,33 @@ export class PostgresStore implements GraphStore {
     return r.rows[0] ? rowToEntity(r.rows[0]) : undefined;
   }
 
-  async getEntities(groupId?: string): Promise<EntityNode[]> {
+  async entityNames(groupId?: string): Promise<Pick<EntityNode, 'uuid' | 'name'>[]> {
+    await this.ensure();
+    const { rows } = await this.db.query(
+      'SELECT uuid, name FROM entities' + (groupId ? ' WHERE group_id = $1' : '') + ' ORDER BY created_at, uuid',
+      groupId ? [groupId] : [],
+    );
+    return rows;
+  }
+
+  /** Exact within the group. Ordering by similarity avoids HNSW post-filter underfill. */
+  async nearestEntityIds(vector: number[], groupId: string | undefined, minimum: number, limit: number): Promise<string[]> {
+    await this.ensure();
+    const { rows } = await this.db.query(
+      `SELECT uuid, 1 - (name_embedding <=> $1::vector) AS similarity FROM entities
+       WHERE name_embedding IS NOT NULL AND ($2::text IS NULL OR group_id=$2)
+       ORDER BY similarity DESC, created_at, uuid LIMIT $3`,
+      [this.vec(vector), groupId ?? null, limit],
+    );
+    return rows.filter(row => Number(row.similarity) >= minimum).map(row => row.uuid);
+  }
+
+  async getEntities(groupId?: string, omitVectors = false): Promise<EntityNode[]> {
     await this.ensure();
     const r = groupId
-      ? await this.db.query('SELECT * FROM entities WHERE group_id=$1 ORDER BY created_at', [groupId])
+      ? await this.db.query(this.readOnly || omitVectors
+          ? 'SELECT uuid, group_id, name, labels, summary, attributes, created_at FROM entities WHERE group_id=$1 ORDER BY created_at'
+          : 'SELECT * FROM entities WHERE group_id=$1 ORDER BY created_at', [groupId])
       : await this.db.query('SELECT * FROM entities ORDER BY created_at');
     return r.rows.map(rowToEntity);
   }
@@ -500,10 +615,12 @@ export class PostgresStore implements GraphStore {
     return r.rows[0] ? rowToFact(r.rows[0]) : undefined;
   }
 
-  async getFacts(groupId?: string): Promise<EntityEdge[]> {
+  async getFacts(groupId?: string, omitVectors = false): Promise<EntityEdge[]> {
     await this.ensure();
     const r = groupId
-      ? await this.db.query('SELECT * FROM facts WHERE group_id=$1 ORDER BY created_at', [groupId])
+      ? await this.db.query(this.readOnly || omitVectors
+          ? 'SELECT uuid, group_id, source_node_uuid, target_node_uuid, name, fact, episodes, valid_at, invalid_at, created_at, expired_at, attributes FROM facts WHERE group_id=$1 ORDER BY created_at'
+          : 'SELECT * FROM facts WHERE group_id=$1 ORDER BY created_at', [groupId])
       : await this.db.query('SELECT * FROM facts ORDER BY created_at');
     return r.rows.map(rowToFact);
   }
@@ -763,6 +880,8 @@ function rowToEpisode(r: Record<string, unknown>): EpisodicNode {
     error: (r.error ?? undefined) as string | undefined,
     contentHash: (r.content_hash ?? undefined) as string | undefined,
     attempts: Number(r.attempts ?? 0),
+    ...(r.writer ? { writer: r.writer as EpisodicNode['writer'] } : {}),
+    ...(r.source_ref ? { sourceRef: r.source_ref as SourceRef } : {}),
   };
 }
 

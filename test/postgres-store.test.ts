@@ -12,19 +12,9 @@ import { AccessControl } from '../src/server/access.js';
 import { localPrincipal } from '../src/server/auth.js';
 import pg from 'pg';
 
-import { readFileSync } from 'node:fs';
 
-/** Prefer an explicit env var; fall back to the URL written by infra/postgres/setup.sh. */
-function resolveUrl(): string | undefined {
-  if (process.env.MINIZEP_TEST_DATABASE_URL) return process.env.MINIZEP_TEST_DATABASE_URL;
-  if (process.env.MINIZEP_DATABASE_URL) return process.env.MINIZEP_DATABASE_URL;
-  try {
-    return readFileSync('/var/tmp/minizep-pg/url', 'utf8').trim();
-  } catch {
-    return undefined;
-  }
-}
-const URL = resolveUrl();
+// Never use the application database for destructive fixtures.
+const URL = process.env.MINIZEP_TEST_DATABASE_URL;
 const DIMS = 8;
 /** Tests own a dedicated schema: they must not disturb real data, and a
  *  leftover vector(N) column from another run must not break them. */
@@ -236,6 +226,18 @@ if (!available) {
       assert.equal(await store.purgeUiSessions(new Date()), 1);
       await store.deleteUiSession('h1');
       assert.equal(await store.getUiSession('h1'), undefined);
+      const concurrent=new AccessControl({store});
+      const [a,b]=await Promise.all([access.autoAccount('same'),concurrent.autoAccount('same')]);
+      assert.equal(a.user,b.user);
+      assert.equal((await store.listUsers()).length,3);
+      assert.equal((await store.listGrants({user:a.user})).length,2);
+      assert.equal(await store.organization('test','123'),'123');
+      assert.equal(await store.organization('test','456'),'123');
+      await store.createUiSession('jit',a.tokenId,new Date(Date.now()+60000));
+      assert.ok(await store.getUiSession('jit'));
+      await access.pauseIdentity(localPrincipal('x'),a.user,true);
+      assert.equal(await store.getUiSession('jit'),undefined);
+      assert.equal((await store.history())[0].action,'pause');
     } finally {
       await s.close();
       await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

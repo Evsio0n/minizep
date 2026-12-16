@@ -1,4 +1,4 @@
-import type { Embedder } from './interfaces.js';
+import type { Embedder, EmbeddingStatus } from './interfaces.js';
 import { hashEmbed } from '../search/retrieval.js';
 
 /**
@@ -81,26 +81,68 @@ export class FallbackEmbedder implements Embedder {
     return (await this.embedTraced(text)).vec;
   }
 
-  /** which tier actually answered last — useful for demos/logging */
+  /** Only publish a successful batch from one tier and one vector space. */
   lastTier = 'none';
   async embedTraced(text: string): Promise<{ vec: number[]; tier: string }> {
+    const { vectors, tier } = await this.run([text]);
+    return { vec: vectors[0], tier };
+  }
+
+  async embedBatch(texts: string[], signal?: AbortSignal): Promise<number[][]> {
+    return texts.length ? (await this.run(texts, signal)).vectors : [];
+  }
+
+  private observed?: { at: number; success: boolean };
+
+  status(): EmbeddingStatus {
+    const last = this.observed;
+    const state = !last ? 'unknown' : Date.now() - last.at > 900_000 ? 'stale' : last.success ? 'ok' : 'degraded';
+    return { state, dimensions: this.seenDims };
+  }
+
+  private async run(texts: string[], signal?: AbortSignal) {
+    try {
+      const result = await this.tryTiers(texts, signal);
+      this.observed = { at: Date.now(), success: !this.isHash() };
+      return result;
+    } catch (error) {
+      if (!signal?.aborted) this.observed = { at: Date.now(), success: false };
+      throw error;
+    }
+  }
+
+  private async tryTiers(texts: string[], signal?: AbortSignal) {
     const errors: string[] = [];
     if (this.space !== 'hash') {
       for (const e of this.chain) {
         const tier = e.constructor.name;
         try {
-          const v = await e.embed(text);
-          if (!v || v.length === 0) {
-            errors.push(`${tier}: empty vector`);
-          } else if (this.seenDims !== undefined && v.length !== this.seenDims) {
-            errors.push(`${tier}: ${v.length} dims, expected ${this.seenDims}`);
+          signal?.throwIfAborted();
+          let vectors: number[][];
+          if (e.embedBatch) {
+            vectors = await e.embedBatch(texts, signal);
           } else {
-            this.space = 'model';
-            this.seenDims = v.length;
-            this.lastTier = tier;
-            return { vec: v, tier };
+            vectors = [];
+            for (const text of texts) {
+              signal?.throwIfAborted();
+              vectors.push(await e.embed(text));
+            }
           }
+          signal?.throwIfAborted();
+          // A concurrent caller may have pinned the hash space while awaiting the request.
+          if (this.isHash()) break;
+          if (vectors.length !== texts.length) throw new Error('incomplete batch');
+          const dims = this.seenDims ?? vectors[0]?.length;
+          for (const v of vectors) {
+            if (!v?.length) throw new Error('empty vector');
+            if (v.length !== dims) throw new Error(`${v.length} dims, expected ${dims}`);
+          }
+          this.space = 'model';
+          this.seenDims = dims;
+          this.lastTier = tier;
+          return { vectors, tier };
         } catch (err) {
+          signal?.throwIfAborted();
           errors.push(`${tier}: ${(err as Error).message}`);
         }
       }
@@ -111,6 +153,8 @@ export class FallbackEmbedder implements Embedder {
     this.space = 'hash';
     this.seenDims = this.hashDims;
     this.lastTier = 'HashEmbedder';
-    return { vec: hashEmbed(text, this.hashDims), tier: this.lastTier };
+    return { vectors: texts.map(text => hashEmbed(text, this.hashDims)), tier: this.lastTier };
   }
+
+  private isHash(): boolean { return this.space === 'hash'; }
 }

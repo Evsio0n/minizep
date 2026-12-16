@@ -9,7 +9,7 @@
  * URL file of infra/postgres/setup.sh; MINIZEP_DB_SCHEMA) and refuses to run
  * without Postgres: users kept in memory would be gone when it exits. It acts
  * as an admin through the same code as /v1/admin; a running server sees the
- * changes within 30 s. --json prints what those endpoints answer.
+ * changes on the next request. --json prints what those endpoints answer.
  */
 import { parseArgs } from 'node:util';
 import { PostgresStore } from '../store/postgres-store.js';
@@ -26,11 +26,14 @@ const USAGE = `usage: minizep-admin <command> [--json]
   grant <user> <pattern> <reader|writer|owner>
   revoke <user> <pattern>
   grants [--user u] [--group g]
-  token create <user> [--name label] [--groups p1,p2] [--role reader|writer] [--default-group g] [--expires-days n]
+  token create <user> [--name label] [--groups p1,p2] [--role reader|writer] [--source-label label] [--model-label model] [--read-sources id1,id2] [--default-group g] [--expires-days n]
   token list [--user u]
   token revoke <token-id>
 
-A pattern is a group name, or a prefix ending in "*" ("bob/*"; "*" = every group).`;
+A pattern is a group name, or a prefix ending in "*" ("bob/*"; "*" = every group).
+The workspace of "user add" is its default group g (--default-group, else <name>) and g/*:
+the user is owner of both, unless --no-workspace. It is refused when another user's grant
+already reaches g or a group under it: then use --no-workspace and grant a role.`;
 
 const ADMIN: Principal = { id: 'cli', defaultGroup: 'default', grants: 'any', admin: true };
 
@@ -55,7 +58,7 @@ if (!url) {
   process.exit(1);
 }
 const store = new PostgresStore({ connectionString: url });
-const access = new AccessControl({ store: store.accessStore() });
+const access = new AccessControl({ listGroups: () => store.listGroups(), store: store.accessStore() });
 
 try {
   const { result, text } = await run(pos);
@@ -82,6 +85,9 @@ function parseCommandLine() {
       name: { type: 'string' },
       groups: { type: 'string' },
       role: { type: 'string' },
+      'source-label': { type: 'string' },
+      'model-label': { type: 'string' },
+      'read-sources': { type: 'string' },
       'expires-days': { type: 'string' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -161,6 +167,9 @@ async function run([cmd, sub, ...rest]: string[]): Promise<{ result: unknown; te
       const [user] = operands(tail, 1);
       const days = opt['expires-days'];
       const input = parse(accessShapes.token, {
+        source_label: opt['source-label'],
+        model_label: opt['model-label'],
+        read_sources: opt['read-sources']?.split(',').map(id => id.trim()),
         name: opt.name,
         groups: opt.groups?.split(',').map((g) => g.trim()).filter(Boolean),
         role: opt.role,

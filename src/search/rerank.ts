@@ -15,28 +15,21 @@ import type { EntityEdge } from '../model/types.js';
 /** RRF's k, as in rrfFuseScored: first place in one ranking is worth 1/(k+1). */
 export const RRF_K = 60;
 
-/**
- * Proximity bonus by graph distance (index 0 and 1), in RRF terms. An eighth
- * of first place in one ranking, about what separates first place from tenth
- * in one ranking, or from fifth in both: it reorders candidates the text
- * rankings find comparable, and cannot lift a fact they rank low over one
- * they rank high. A neighbour's fact gets half of that.
- *
- * Kept small on purpose. A query often names a hub (the project every
- * component hangs off), and every fact near a hub gets the same lift, so a
- * larger bonus mostly pushes the hub's own facts over the specific ones the
- * question asks about.
- */
-const PROXIMITY_BONUS = [0.125 / (RRF_K + 1), 0.0625 / (RRF_K + 1)];
+// Direct and neighbour weights are fractions of a first-place RRF score.
+// The gate applies to the query as a whole, the floor to vector-only candidates.
+export const RANKING = {
+  default:  { floor: 0.40, k: RRF_K, vector: 1,   direct: 0.125, neighbor: 0.0625, gate: 0 },
+  balanced: { floor: 0.30, k: RRF_K, vector: 1,   direct: 0.5,   neighbor: 0.25,   gate: 0.24 },
+  recall:   { floor: 0.26, k: 10,    vector: 1.5, direct: 1,     neighbor: 0,      gate: 0.24 },
+} as const;
+export type RankingProfile = keyof typeof RANKING;
+export const DEFAULT_MIN_COSINE = RANKING.balanced.floor;
 
-/**
- * Default cosine a candidate needs when nothing else ties it to the query (no
- * keyword hit, no graph proximity). Calibrated on Qwen3-Embedding-0.6B, where
- * a fact on another subject scores 0.15-0.40 against a question and a relevant
- * fact sharing no word with it (other language, paraphrase) 0.40-0.65: the
- * floor removes the clear misses and keeps the paraphrases.
- */
-export const DEFAULT_MIN_COSINE = 0.4;
+export function rankingProfile(input = process.env.MINIZEP_SEARCH_PROFILE): RankingProfile {
+  const name = input?.trim() || 'balanced';
+  if (!Object.hasOwn(RANKING, name)) throw new Error('MINIZEP_SEARCH_PROFILE must be default, balanced or recall');
+  return name as RankingProfile;
+}
 
 /** One fact a search found, with what each retriever said about it. */
 export interface SearchCandidate {
@@ -95,15 +88,20 @@ export function graphDistances(
 export function rerank(
   candidates: readonly SearchCandidate[],
   distance: ReadonlyMap<string, number>,
-  opts: { limit: number; minCosine: number },
+  opts: { limit: number; minCosine: number; profile?: RankingProfile },
 ): { edge: EntityEdge; score: number }[] {
+  const hasVector = candidates.some(c => c.cosine !== undefined);
+  // In an outage keep lexical search and the original graph boost available.
+  const p = RANKING[hasVector ? opts.profile ?? 'balanced' : 'default'];
+  if (p.gate && opts.minCosine > -1 &&
+      !candidates.some(c => distance.get(c.edge.uuid) === 0 || (c.cosine ?? -1) >= p.gate)) return [];
   const scored: { edge: EntityEdge; score: number }[] = [];
   for (const c of candidates) {
     const d = distance.get(c.edge.uuid);
-    const bonus = d === undefined ? 0 : (PROXIMITY_BONUS[d] ?? 0);
+    const bonus = (d === 0 ? p.direct : d === 1 ? p.neighbor : 0) / (p.k + 1);
     if (!c.keywordRank && !bonus && !((c.cosine ?? -1) >= opts.minCosine)) continue;
     const score =
-      (c.keywordRank ? 1 / (RRF_K + c.keywordRank) : 0) + (c.vectorRank ? 1 / (RRF_K + c.vectorRank) : 0) + bonus;
+      (c.keywordRank ? 1 / (p.k + c.keywordRank) : 0) + (c.vectorRank ? p.vector / (p.k + c.vectorRank) : 0) + bonus;
     scored.push({ edge: c.edge, score });
   }
   return scored.sort((a, b) => b.score - a.score || newestFirst(a.edge, b.edge)).slice(0, opts.limit);

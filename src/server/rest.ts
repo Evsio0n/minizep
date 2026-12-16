@@ -80,7 +80,7 @@ export function parse<S extends z.ZodRawShape>(shape: S, value: unknown): z.infe
   throw new ServiceError(400, `invalid request: ${where}${issue.message}`);
 }
 
-const INT_PARAMS = new Set(['limit']);
+const INT_PARAMS = new Set(['limit', 'offset']);
 const BOOL_PARAMS = new Set(['include_historical', 'history', 'isolated']);
 
 /** Query string -> object with numbers and booleans converted (zod reports the rest). */
@@ -163,6 +163,13 @@ function routes(ctx: RestContext): Route[] {
     },
     {
       method: 'POST',
+      pattern: /^\/v1\/memories\/jobs\/([^/]+)\/cancel$/,
+      handler: async ({ p, params }) => ({
+        body: await s.cancelJob(p, parse(shapes.cancelJob, { job_id: pathParam(params[0]) })),
+      }),
+    },
+    {
+      method: 'POST',
       pattern: /^\/v1\/search$/,
       handler: async ({ p, body }) => ({ body: await s.search(p, parse(shapes.search, asObject(await body()))) }),
     },
@@ -195,8 +202,20 @@ function routes(ctx: RestContext): Route[] {
     },
     {
       method: 'GET',
+      pattern: /^\/v1\/quality$/,
+      handler: async ({p,url}) => ({body:await s.quality(p,parse(shapes.group,queryOf(url)))}),
+    },
+    {
+      method:'GET',
       pattern: /^\/v1\/groups$/,
       handler: async ({ p }) => ({ body: await s.groups(p) }),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/groups$/,
+      handler: async ({ p, body }) => ({
+        status: 201, body: await a.registerProject(p, parse(accessShapes.project, asObject(await body()))),
+      }),
     },
     {
       method: 'GET',
@@ -260,6 +279,13 @@ function routes(ctx: RestContext): Route[] {
       handler: async ({ p }) => ({ body: { ...(await s.status(p)), sessions: ctx.sessionsOf?.(p) ?? 0 } }),
     },
 
+    {
+      method: 'POST',
+      pattern: /^\/v1\/search-profile$/,
+      handler: async ({p,body}) => ({
+        body: await a.setSearchProfile(p, parse(accessShapes.searchProfile, asObject(await body()))),
+      }),
+    },
     /* ---------- access (see docs/ACCESS.md) ---------- */
     {
       method: 'GET',
@@ -283,6 +309,22 @@ function routes(ctx: RestContext): Route[] {
       method: 'POST',
       pattern: /^\/v1\/me\/tokens\/([^/]+)\/revoke$/,
       handler: async ({ p, params }) => ({ body: await a.revokeMyToken(p, pathParam(params[0])) }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/groups\/([^/]+)\/candidates$/,
+      handler: async ({p,params,url}) => ({body:await a.candidates(p,pathParam(params[0]),url.searchParams.get('q')??'')}),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/events$/,
+      handler: async ({p}) => ({body:await a.history(p)}),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/oidc$/,
+      handler: async ({p,params,body}) => ({body:await a.pauseIdentity(p,pathParam(params[0]),
+        parse({paused:z.boolean()},asObject(await body())).paused)}),
     },
     {
       method: 'GET',
@@ -356,6 +398,16 @@ export function createRestHandler(ctx: RestContext) {
   const table = routes(ctx);
   return async (req: IncomingMessage, res: ServerResponse, url: URL, p: Principal): Promise<void> => {
     try {
+      // A view may only narrow the token. Empty selection means no sources.
+      if (url.searchParams.has('sources')) {
+        if (req.method !== 'GET' && url.pathname !== '/v1/search')
+          throw new ServiceError(400, 'source views are read only');
+        const ids = (url.searchParams.get('sources') ?? '').split(',').filter(Boolean);
+        if (ids.length > 100 || ids.some(id => !/^(src_|tk_|tok_)[a-f0-9]{12,32}$/.test(id)))
+          throw new ServiceError(400, 'invalid source selection');
+        const allowed = p.readSources;
+        p = { ...p, readSources: [...new Set(ids)].filter(id => !allowed || allowed.includes(id)) };
+      }
       const matching = table
         .map((route) => ({ route, m: route.pattern.exec(url.pathname) }))
         .filter((r) => r.m);

@@ -8,10 +8,15 @@
  * methods that change the memory), so no endpoint can forget the tenant or
  * role check.
  */
+import {inspectQuality} from './quality.js';
+import {digestGroup,planTransfer} from './transfer.js';
+import { createHash, randomUUID } from 'node:crypto';
+import type { GroupData } from '../store/memory-store.js';
+import type { SearchSettings } from '../store/access-store.js';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Minizep } from '../index.js';
-import type { EntityEdge, EntityNode, EpisodicNode, FactState, FactWithContext } from '../model/types.js';
+import type { EntityEdge, EntityNode, EpisodicNode, FactState, FactWithContext, SourceRef } from '../model/types.js';
 import { factView, isFactActive } from '../model/types.js';
 import { displayTimeZone } from '../util/time.js';
 import { InvalidationError, type EpisodeInput, type IngestResult } from '../pipeline/ingest.js';
@@ -36,6 +41,11 @@ export interface SnapshotWriter {
 }
 
 export interface ServiceOptions {
+  searchSettings?: SearchSettings;
+  audit?: (event: object) => void;
+  sourceViews?: boolean;
+  projects?: () => Promise<string[]>;
+  refreshOwner?: (id: string) => Promise<Principal | undefined>;
   zep: Minizep;
   jobs: JobQueue;
   persistence?: SnapshotWriter;
@@ -46,6 +56,7 @@ export interface ServiceOptions {
    * (default 3); retry_failed still takes it.
    */
   retryMax?: number;
+  retryIntervalMs?: number;
 }
 
 /** Failed episodes one background retry pass takes at most. */
@@ -74,6 +85,25 @@ export interface FactRow {
   score: number | null;
   /** why the fact was ended or retracted (attributes.invalidatedBy) */
   reason: string | null;
+  /** the supporting episodes that name their authoritative record, oldest first; absent when none does */
+  sources?: FactSource[];
+  writers?: { episode: string; source_id: string; label: string }[];
+}
+
+/** Where an episode's authoritative record is (EpisodicNode.sourceRef), as the API spells it. */
+export interface SourceRefRow {
+  path?: string;
+  commit?: string;
+  job_id?: string;
+  url?: string;
+  sha256?: string;
+}
+
+/** A supporting episode of a fact, with the record it points to. */
+export interface FactSource {
+  episode: string;
+  name: string;
+  source_ref: SourceRefRow;
 }
 
 /** A fact as the graph shows it at one (at, as_of) instant. */
@@ -115,17 +145,30 @@ export interface EpisodeRow {
   error: string | null;
   /** processing attempts so far (retries included) */
   attempts: number;
+  /** Authenticated origin, independent of the supplied document reference. */
+  writer?: EpisodicNode['writer'];
+  source_ref: SourceRefRow | null;
 }
 
 export interface JobRow {
   id: string;
   status: Job['status'];
+  /**
+   * queued, waiting_for_group_lock, extracting, embedding, judging, writing
+   * (see IngestStage), then done, failed or cancelled
+   */
+  stage: string;
+  /** e.g. "held by job 1a2b3c4d", "LLM attempt 2, max_tokens=16000", "3/7 facts" */
+  stage_detail: string | null;
   label: string;
   group_id: string | null;
   episode_uuid: string | null;
   created_at: string;
+  /** when it left the queue (it may still wait for the group's lock) */
   started_at: string | null;
   finished_at: string | null;
+  /** since it was queued, until it finished or now */
+  elapsed_ms: number;
   error: string | null;
   result: unknown;
 }
@@ -141,6 +184,11 @@ export interface AddMemoryOutcome {
   facts: FactRow[];
   reinforced: FactRow[];
   invalidated: FactRow[];
+  /**
+   * known entities a longer mention of the text was filed under ("unified
+   * KEEP" under "KEEP"): they may be different things, worth a check
+   */
+  resolved: { mention: string; entity: string }[];
   /**
    * extracted candidates discarded: entities that are only a literal value with
    * no fact on them, facts and invalidations naming an unresolvable entity
@@ -205,12 +253,25 @@ function entityRow(e: EntityNode): EntityRow {
   return { uuid: e.uuid, name: e.name, labels: e.labels, summary: e.summary, created_at: e.createdAt.toISOString() };
 }
 
+function writerCounts(episodes: EpisodicNode[]) {
+  const sources = new Map<string, { id: string; label: string; model?: string; count: number }>();
+  for (const e of episodes) {
+    const w = e.writer;
+    if (!w || e.status === 'forgotten') continue;
+    const row = sources.get(w.source_id) ?? { id: w.source_id, label: w.label, model: w.model, count: 0 };
+    row.count++;
+    sources.set(row.id, row);
+  }
+  return [...sources.values()].sort((a,b) => b.count - a.count || cmp(a.id,b.id));
+}
+
 function episodeRow(e: EpisodicNode): EpisodeRow {
   return {
     uuid: e.uuid,
     group_id: e.groupId,
     name: e.name,
     source: e.source,
+    ...(e.writer && { writer: e.writer }),
     source_description: e.sourceDescription,
     content: e.content,
     valid_at: e.validAt.toISOString(),
@@ -218,22 +279,48 @@ function episodeRow(e: EpisodicNode): EpisodeRow {
     status: e.status ?? 'processed',
     error: e.error ?? null,
     attempts: e.attempts ?? 0,
+    source_ref: e.sourceRef ? sourceRefRow(e.sourceRef) : null,
   };
 }
 
-function jobRow(j: Job): JobRow {
+function sourceRefRow(r: SourceRef): SourceRefRow {
+  const { jobId, ...rest } = r;
+  return { ...rest, ...(jobId !== undefined ? { job_id: jobId } : {}) };
+}
+
+function sourceRefOf(r: SourceRefRow): SourceRef {
+  const { job_id, ...rest } = r;
+  return { ...rest, ...(job_id !== undefined ? { jobId: job_id } : {}) };
+}
+
+function jobRow(j: Job, stageDetail = j.stageDetail): JobRow {
   return {
     id: j.id,
     status: j.status,
+    stage: j.stage,
+    stage_detail: stageDetail ?? null,
     label: j.label,
     group_id: j.group ?? null,
     episode_uuid: j.ref ?? null,
     created_at: j.createdAt.toISOString(),
     started_at: iso(j.startedAt),
     finished_at: iso(j.finishedAt),
+    elapsed_ms: (j.finishedAt ?? new Date()).getTime() - j.createdAt.getTime(),
     error: j.error ?? null,
     result: j.result ?? null,
   };
+}
+
+/** How a job's processing names itself to a job waiting behind it for the group's lock. */
+const jobHolder = (j: Job) => `job ${j.id.slice(0, 8)}`;
+
+/** Why a finished job cannot be cancelled, and what to do instead. */
+function finishedJob(j: Job): string {
+  const ep = j.ref ? ` ${j.ref.slice(0, 8)}` : '';
+  const why = `job ${j.id.slice(0, 8)} already ${j.status}: a finished job cannot be cancelled`;
+  if (j.status === 'succeeded') return `${why}; forget_episode${ep} takes back what it wrote`;
+  if (j.status === 'failed') return `${why}; its episode${ep} is kept as failed for a retry: forget_episode it if it is not wanted`;
+  return why;
 }
 
 /* ---------------- input shapes (shared by MCP tools and REST) ---------------- */
@@ -241,8 +328,46 @@ function jobRow(j: Job): JobRow {
 const groupId = z.string().optional().describe("Memory namespace (default: the token's default group)");
 const instant = (what: string) => z.string().optional().describe(`ISO-8601 instant: ${what}`);
 const asOf = instant('what the graph knew at that time (knowledge time, default now)');
+/**
+ * Bounded: a source_ref names a record, it does not hold it. One line: it is
+ * printed into the fact lines every reader of the group gets, where a line
+ * break would let a writer add a fact line of its own. Checked with refine,
+ * not regex: a regex becomes a JSON Schema "pattern" in the tool list, and
+ * OpenAI refuses every tool when one pattern uses \p{...}.
+ */
+const ONE_LINE = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const refField = (max: number, what: string) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((v) => !ONE_LINE.test(v), 'no line breaks or control characters')
+    .optional()
+    .describe(what);
+const sourceRef = z
+  .strictObject({
+    path: refField(500, 'Path of the file, e.g. docs/results/cp8.md'),
+    commit: refField(100, 'Commit the file is read at'),
+    job_id: refField(100, 'Job, run or array id, e.g. "slurm 866"'),
+    url: refField(2000, 'URL of the record'),
+    sha256: refField(128, 'Checksum of the file'),
+  })
+  .refine((r) => Object.values(r).some((v) => v !== undefined), 'give at least one of path, commit, job_id, url, sha256')
+  .optional()
+  .describe(
+    'The authoritative record this note summarises: shown on its facts, never sent to the extraction LLM',
+  );
 
 export const shapes = {
+  move: { reextract:z.boolean().optional(), group_id:z.string().min(1).max(256),target_group:z.string().min(1).max(256),episode_ids:z.array(z.string().uuid()).min(1).max(500) },
+  executeMove: { preview_id:z.string().uuid(),approval:z.string().min(1).max(256) },
+  previewDeletion: {
+    group_id: z.string().min(1).max(256),
+    episode_ids: z.array(z.string().uuid()).min(1).max(500).optional(),
+    clear_group: z.boolean().optional(),
+  },
+  confirmDeletion: { preview_id: z.string().uuid() },
   addMemory: {
     content: z.string().min(1).describe('The text to remember (a message, note, or document excerpt)'),
     group_id: groupId,
@@ -255,14 +380,18 @@ export const shapes = {
       .max(200)
       .optional()
       .describe('Caller-chosen key: a resend with the same key is a duplicate, whatever its content'),
+    source_ref: sourceRef,
     async: z
       .boolean()
       .optional()
       .describe(
         'Store the episode and return a job id immediately instead of waiting. ' +
-          'Extraction takes seconds; use this for long documents or bulk ingestion, ' +
-          'then poll memory_job_status.',
+          'Extraction typically takes 1-2 minutes with a reasoning model; poll memory_job_status ' +
+          '(cancel_job stops it).',
       ),
+  },
+  cancelJob: {
+    job_id: z.string().min(1).describe('The job id add_memory returned, or a prefix of at least 8 characters'),
   },
   search: {
     query: z.string().min(1),
@@ -287,11 +416,19 @@ export const shapes = {
     limit: z.number().int().min(1).max(1000).optional().describe('Maximum facts returned (default 100)'),
   },
   entities: {
+    offset: z.number().int().min(0).optional(),
     query: z.string().optional().describe('Substring of the name or summary'),
     group_id: groupId,
     limit: z.number().int().min(1).max(200).optional(),
   },
   episodes: {
+    query: z.string().max(500).optional().describe('Substring of title, content, note ID or evidence reference'),
+    status: z.enum(['pending', 'processed', 'failed', 'forgotten']).optional(),
+    format: z.enum(['text','json','markdown']).optional(),
+    reference: z.enum(['any','none','path','url','job_id','commit','sha256']).optional(),
+    as_of: asOf,
+    source_id: z.string().max(100).optional(),
+    offset: z.number().int().min(0).optional(),
     group_id: groupId,
     limit: z.number().int().min(1).max(100).optional(),
   },
@@ -350,6 +487,7 @@ export type EpisodeInputShape = Input<typeof shapes.episode>;
 export type InvalidateFactInputShape = Input<typeof shapes.invalidateFact>;
 export type ReopenFactInputShape = Input<typeof shapes.reopenFact>;
 export type ForgetEpisodeInputShape = Input<typeof shapes.forgetEpisode>;
+export type CancelJobInput = Input<typeof shapes.cancelJob>;
 export type GroupInput = Input<typeof shapes.group>;
 export type GraphInput = Input<typeof shapes.graph>;
 export type EntityInput = Input<typeof shapes.entity>;
@@ -386,24 +524,200 @@ function normaliseId(raw: string, what: string): string {
 /* ---------------- the service ---------------- */
 
 export class MemoryService {
+  private readonly refreshOwner?: ServiceOptions['refreshOwner'];
+  private readonly projects?: () => Promise<string[]>;
+  private projected = false;
+  private activeReplays = 0;
+  readonly sourceViews: boolean;
+  private readonly projections = new Map<string, { digest: string; pending: Promise<MemoryService> }>();
+  private readonly searchSettings?: SearchSettings;
+  private readonly audit?: ServiceOptions['audit'];
   readonly zep: Minizep;
   readonly jobs: JobQueue;
   readonly llmLabel: string;
   readonly storeLabel: string;
   readonly retryMax: number;
+  readonly retryIntervalMs?: number;
   private readonly persistence?: SnapshotWriter;
   /** synchronous ingestions in progress: shutdown waits for them like for jobs */
   private readonly inflight = new Set<Promise<unknown>>();
   /** a background retry pass is running (the next tick skips instead of piling up) */
   private sweeping = false;
+  /** the background retry was stopped (shutdown): a pass under way takes no further episode */
+  private retryStopped = false;
 
   constructor(opts: ServiceOptions) {
+    this.sourceViews = opts.sourceViews ?? false;
+    this.projects = opts.projects;
+    this.refreshOwner = opts.refreshOwner;
+    this.searchSettings = opts.searchSettings;
+    this.audit = opts.audit;
     this.zep = opts.zep;
     this.jobs = opts.jobs;
     this.persistence = opts.persistence;
     this.llmLabel = opts.llmLabel ?? 'unknown';
     this.storeLabel = opts.storeLabel ?? 'unknown';
     this.retryMax = opts.retryMax ?? 3;
+    this.retryIntervalMs = opts.retryIntervalMs;
+  }
+
+  async quality(p:Principal, input:GroupInput) {
+    const group = resolveGroup(p,input.group_id);
+    const view = await this.readView(p,group);
+    const allowed = (await this.visibleGroups(p)) ?? (await this.storedGroups());
+    const projects = (await this.projects?.() ?? []).filter(g=>permits(p,g));
+    const names = [...new Set([...allowed,...projects,group])];
+    return inspectQuality(group,await view.cleanupData(group,true),names);
+  }
+
+  private readonly moves = new Map<string, {
+    actor:string; from:string; to:string; ids:string[]; digest:string; until:number; reextract:boolean;
+  }>();
+
+  private checkMove(p:Principal, from:string, to:string) {
+    if (!p.tokenId || p.readSources) throw new ServiceError(403,'owner login required');
+    if (!from || !to || from===to || from.includes('*') || to.includes('*'))
+      throw new ServiceError(400,'choose two different projects');
+    for(const g of [from,to]) {
+      resolveGroup(p,g,'manage');
+      const jobs = this.jobs.statsFor(j=>j.group===g);
+      if(jobs.running || jobs.queued) throw new ServiceError(409,'wait for active jobs');
+    }
+  }
+
+  async previewMove(p:Principal, input:Input<typeof shapes.move>) {
+    const {group_id:from,target_group:to,episode_ids:ids}=input;
+    this.checkMove(p,from,to);
+    const [source,target]=await Promise.all([this.cleanupData(from),this.cleanupData(to)]);
+    const {data,blocks:initial}=planTransfer(source,target,ids);
+    const canSplit=initial.length>0 && initial.every(k=>['shared_entity','shared_fact','name_conflict'].includes(k));
+    const reextract=canSplit && input.reextract===true;
+    const blocks=reextract?[]:initial;
+    const preview_id=randomUUID();
+    const now=Date.now();
+    for(const [id,plan] of this.moves) if(plan.until<=now) this.moves.delete(id);
+    if (this.moves.size>=256) throw new ServiceError(429,'too many previews');
+    if (!blocks.length) this.moves.set(preview_id,{
+      actor:p.id,from,to,reextract,ids:[...ids],digest:digestGroup(source)+digestGroup(target),until:now+300000,
+    });
+    return {from,to,blocks,can_split:canSplit,reextract,preview_id:blocks.length?null:preview_id,notes:data.episodes.map(e=>({id:e.uuid,name:e.name})),
+      entities:data.entities.length, facts:data.facts.length};
+  }
+
+  async executeMove(p:Principal, input:Input<typeof shapes.executeMove>) {
+    const item=this.moves.get(input.preview_id);
+    if(!item || item.actor!==p.id || item.until<=Date.now()) throw new ServiceError(404,'preview expired');
+    const {from,to,ids,digest}=item;
+    if(input.approval!==to) throw new ServiceError(400,'destination does not match');
+    this.checkMove(p,from,to);
+    this.moves.delete(input.preview_id);
+    // No provider call while holding graph or SQL locks. Verify both digests again at commit.
+    let rebuilt: {source:GroupData;target:GroupData} | undefined;
+    if(item.reextract){
+      const source=await this.cleanupData(from),target=await this.cleanupData(to);
+      if(digestGroup(source)+digestGroup(target)!==digest) throw new ServiceError(409,'preview changed');
+      const selected=new Set(ids);
+      const clean=await this.zep.ingest.subtract(from,source,source.episodes.filter(e=>!selected.has(e.uuid)));
+      const merged=await this.zep.ingest.mergeSelected(to,target,source.episodes.filter(e=>selected.has(e.uuid)));
+      rebuilt={source:clean,target:merged};
+    }
+    await this.zep.ingest.withTransferLocks(from,to,async store=>{
+      if(!store.transfer) throw new ServiceError(409,'store does not support transfers');
+      const read = async (g:string) => ({episodes:await store.getEpisodes(g), entities:await store.getEntities(g), facts:await store.getFacts(g)});
+      const source=await read(from), target=await read(to);
+      const {data,blocks}=planTransfer(source,target,ids);
+      if ((!rebuilt && blocks.length) || digestGroup(source)+digestGroup(target)!==digest)
+        throw new ServiceError(409,'project changed, preview again');
+      const actor=await this.refreshOwner?.(item.actor);
+      if(!actor || item.until<=Date.now()) throw new ServiceError(403,'expired or revoked');
+      this.checkMove(actor,from,to);
+      if (rebuilt) {
+        if (!store.replaceGroup) throw new ServiceError(409,'cannot rebuild this store');
+        await store.replaceGroup(from,rebuilt.source);
+        await store.replaceGroup(to,rebuilt.target);
+      } else await store.transfer(from,to,data);
+    });
+    this.projections.clear();
+    this.jobs.purgeFinished(from);
+    this.audit?.({action:'move',actor:p.id,from,to,count:ids.length,reextracted:item.reextract});
+    await this.persistence?.save(this.zep);
+    return {from,to,moved:ids.length};
+  }
+
+  private readonly deletions = new Map<string, {
+    owner: string; group: string; ids?: string[]; digest: string; expires: number; approved: boolean;
+  }>();
+
+  private deletionInfo(group: string, data: GroupData, ids?: string[]) {
+    const selected = new Set(ids);
+    const retained = ids ? data.episodes.filter(e => !selected.has(e.uuid)) : [];
+    if (ids && selected.size !== data.episodes.length - retained.length)
+      throw new ServiceError(409, 'selection changed or outside this project');
+    const {queued, running} = this.jobs.statsFor(j => j.group === group);
+    if (queued || running || data.episodes.some(e => e.status === 'pending'))
+      throw new ServiceError(409, 'wait for pending writes to finish before cleanup');
+    const summary = {
+      group_id: group, delete_episodes: data.episodes.length - retained.length, retain_episodes: retained.length,
+      replace_facts: data.facts.length, replace_entities: data.entities.length,
+      effect: retained.length ? 'Remove selected evidence and its exclusive relations. Preserve shared facts and unrelated history. Unverifiable summaries are cleared.'
+        : 'Permanently erase all project notes, entities and facts. Keep permissions, settings and subgroups.',
+      episode_ids: ids,
+    };
+    return { retained, digest: digestGroup(data), summary };
+  }
+
+  private async cleanupData(group: string, omitVectors = false) {
+    const store = this.zep.store;
+    return { episodes: await store.getEpisodes(group), entities: await store.getEntities(group,omitVectors), facts: await store.getFacts(group,omitVectors) };
+  }
+
+  async previewDeletion(p: Principal, input: Input<typeof shapes.previewDeletion>) {
+    const group = resolveGroup(p, input.group_id, 'manage');
+    if (!p.tokenId || p.readSources) throw new ServiceError(403, 'sign in as a project owner');
+    if ((input.clear_group === true) === !!input.episode_ids)
+      throw new ServiceError(400, 'choose either explicit episode_ids or clear_group=true');
+    const { digest, summary } = this.deletionInfo(group, await this.cleanupData(group), input.episode_ids);
+    for (const [id, item] of this.deletions) if (item.expires <= Date.now()) this.deletions.delete(id);
+    if (this.deletions.size >= 512) throw new ServiceError(429, 'too many pending previews');
+    const preview_id = randomUUID();
+    this.deletions.set(preview_id, { owner: p.id, group, ids: input.episode_ids, digest, expires: Date.now() + 300000, approved: false });
+    return { ...summary, preview_id, review: '/ui?deletion=' + preview_id };
+  }
+
+  private deletion(p: Principal, id: string) {
+    const plan = this.deletions.get(id);
+    if (!plan || plan.owner !== p.id || plan.expires <= Date.now() || p.readSources)
+      throw new ServiceError(404, 'unknown or expired preview for this credential');
+    resolveGroup(p, plan.group, 'manage');
+    return plan;
+  }
+
+  async reviewDeletion(p: Principal, id: string, approval?: string) {
+    const plan = this.deletion(p, id);
+    const { digest, summary } = this.deletionInfo(plan.group, await this.cleanupData(plan.group), plan.ids);
+    if (digest !== plan.digest) throw new ServiceError(409, 'group changed, preview again');
+    if (approval === plan.group) plan.approved = true;
+    return summary;
+  }
+
+  async confirmDeletion(p: Principal, id: string) {
+    const plan = this.deletion(p, id);
+    if (!plan.approved) throw new ServiceError(403, 'approve this preview on the web first');
+    this.deletions.delete(id);
+    await this.zep.ingest.replaceAfterDeletion(plan.group, async data => {
+      const { retained, digest } = this.deletionInfo(plan.group, data, plan.ids);
+      if (digest !== plan.digest || plan.expires <= Date.now()) throw new ServiceError(409, 'preview changed or expired');
+      return retained;
+    }, async () => {
+      const owner = await this.refreshOwner?.(plan.owner);
+      if (!owner || owner.readSources || !permits(owner, plan.group, 'manage') || plan.expires <= Date.now())
+        throw new ServiceError(403, 'approval expired or owner access revoked');
+    });
+    this.projections.clear();
+    this.jobs.purgeFinished(plan.group);
+    this.audit?.({action:plan.ids?'delete':'clear',actor:p.id,group:plan.group,count:plan.ids?.length});
+    await this.persistence?.save(this.zep);
+    return { group_id: plan.group, deleted: true };
   }
 
   /* ---------- ingestion ---------- */
@@ -412,11 +726,13 @@ export class MemoryService {
     const group = resolveGroup(p, input.group_id, 'write');
     const episodeInput: EpisodeInput = {
       groupId: group,
+      writer: p.writer,
       content: input.content,
       source: input.source,
       name: input.name,
       validAt: parseInstant(input.valid_at, 'valid_at'),
       idempotencyKey: input.idempotency_key,
+      ...(input.source_ref ? { sourceRef: sourceRefOf(input.source_ref) } : {}),
     };
 
     if (!input.async) {
@@ -455,13 +771,28 @@ export class MemoryService {
    * One pass of the background retry, over every group: the oldest failed
    * episodes tried fewer than `retryMax` times, at most `batch` of them, each
    * through the group's lock like any processing. A pass while another is
-   * still running does nothing.
+   * still running does nothing. A retry holds the group's lock for as long as
+   * its LLM calls take, so it stays out of the way of a user's write: a group
+   * with an async write queued or running is left for a later pass, and a
+   * retry under way gives way to any write that comes in for its group (its
+   * LLM calls are aborted, and the episode stays failed without counting the
+   * attempt, for a later pass).
    */
   async retrySweep(batch = RETRY_BATCH): Promise<{ retried: number; succeeded: number; still_failing: number }> {
     if (this.sweeping) return { retried: 0, succeeded: 0, still_failing: 0 };
     this.sweeping = true;
     try {
-      const r = await this.track(this.zep.ingest.retryFailed(undefined, { maxAttempts: this.retryMax, limit: batch }));
+      const r = await this.track(
+        this.zep.ingest.retryFailed(undefined, {
+          maxAttempts: this.retryMax,
+          limit: batch,
+          background: true,
+          skipGroup: (group) => {
+            const { queued, running } = this.jobs.statsFor((j) => j.group === group);
+            return this.retryStopped || queued + running > 0;
+          },
+        }),
+      );
       if (r.retried) this.persistence?.schedule(this.zep);
       return { retried: r.retried, succeeded: r.succeeded, still_failing: r.stillFailing };
     } finally {
@@ -471,8 +802,10 @@ export class MemoryService {
 
   /**
    * Run retrySweep every `everyMs` (0: never) until the returned function is
-   * called. The timer does not keep the process alive; a pass in progress is
-   * waited for by drain() like any ingestion.
+   * called, which also cancels the retry under way and ends its pass (the
+   * episodes stay failed, for the next start). The timer does not keep the
+   * process alive; a pass in progress is waited for by drain() like any
+   * ingestion.
    */
   retryEvery(everyMs: number, log: (msg: string) => void = () => undefined): () => void {
     if (everyMs <= 0) return () => undefined;
@@ -487,17 +820,31 @@ export class MemoryService {
       );
     }, everyMs);
     timer.unref();
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      this.retryStopped = true;
+      this.zep.ingest.cancelBackground();
+    };
   }
 
-  /** A job processing a saved episode; a failed extraction fails the job. */
+  /**
+   * A job processing a saved episode; a failed extraction fails the job. The
+   * job shows the stage the pipeline reports, and cancelJob aborts it.
+   */
   private enqueue(episode: EpisodicNode, label: string): Job {
     const group = episode.groupId;
     return this.jobs.submit(
       `${label}:${group}`,
-      async () => {
+      async (job, signal) => {
         try {
-          const r = await this.zep.ingest.processEpisode(episode.uuid);
+          const r = await this.zep.ingest.processEpisode(episode.uuid, {
+            signal,
+            holder: jobHolder(job),
+            onProgress: ({ stage, detail }) => {
+              job.stage = stage;
+              job.stageDetail = detail;
+            },
+          });
           if (r.status === 'failed') {
             throw new Error(`extraction failed: ${r.error ?? 'unknown error'} (episode stored for retry)`);
           }
@@ -512,40 +859,185 @@ export class MemoryService {
   }
 
   job(p: Principal, rawId: string): JobRow {
+    return this.jobRow(this.findJob(p, rawId));
+  }
+
+  listJobs(p: Principal, limit = 20): JobRow[] {
+    return this.jobs.list(limit, (j) => this.canSee(p, j)).map((j) => this.jobRow(j));
+  }
+
+  /**
+   * Stop an async write that has not finished, for a caller that may write to
+   * its group. A queued job never runs; a running one is aborted, and its
+   * pipeline writes nothing after that (its writes are atomic). Its episode
+   * is then kept as 'forgotten', "cancelled before processing" (no LLM call
+   * had started) or "cancelled while processing". A finished job is a 409,
+   * and so is one whose writes were under way: forget_episode takes those
+   * back.
+   */
+  async cancelJob(p: Principal, input: CancelJobInput) {
+    const job = this.findJob(p, input.job_id);
+    if (job.group === undefined || job.ref === undefined) throw new ServiceError(409, 'only a memory write can be cancelled');
+    const group = resolveGroup(p, job.group, 'write');
+    if (job.status !== 'queued' && job.status !== 'running') throw new ServiceError(409, finishedJob(job));
+    // read in the same tick as the abort below: the stage cannot move in between
+    const started = job.stage !== 'queued' && job.stage !== 'waiting_for_group_lock';
+    const settled = await this.jobs.cancel(job.id, new Error(`cancelled ${started ? 'while' : 'before'} processing`));
+    if (settled?.status !== 'cancelled') throw new ServiceError(409, finishedJob(job));
+    try {
+      const episode = await this.zep.ingest.cancelEpisode(job.ref, { groupId: group, reason: job.error ?? 'cancelled' });
+      this.persistence?.schedule(this.zep);
+      return { group_id: group, job: this.jobRow(job), episode: episodeRow(episode) };
+    } catch (err) {
+      throw asServiceError(err);
+    }
+  }
+
+  /** The job the caller may see whose id is `rawId` or starts with it (at least 8 characters). */
+  private findJob(p: Principal, rawId: string): Job {
     const id = rawId.trim().toLowerCase();
     const exact = this.jobs.get(id);
-    if (exact && this.canSee(p, exact)) return jobRow(exact);
+    if (exact && this.canSee(p, exact)) return exact;
     if (id.length >= MIN_PREFIX) {
       const matches = this.jobs.list(Infinity, (j) => j.id.startsWith(id) && this.canSee(p, j));
-      if (matches.length === 1) return jobRow(matches[0]);
+      if (matches.length === 1) return matches[0];
     }
     // someone else's job is indistinguishable from a missing one
     throw new ServiceError(404, 'job not found');
   }
 
-  listJobs(p: Principal, limit = 20): JobRow[] {
-    return this.jobs.list(limit, (j) => this.canSee(p, j)).map(jobRow);
+  /** The job's row; one waiting for its group's lock says what holds it now. */
+  private jobRow(j: Job): JobRow {
+    const holder = j.stage === 'waiting_for_group_lock' && j.group ? this.zep.ingest.lockHolder(j.group) : undefined;
+    // (for a moment after it enters, the job holds the lock itself)
+    return jobRow(j, holder && holder !== jobHolder(j) ? `held by ${holder}` : j.stageDetail);
   }
 
   private canSee(p: Principal, job: Job): boolean {
+    if (p.readSources) return false;
     return job.group === undefined ? unrestricted(p) : permits(p, job.group, 'read');
   }
 
   /* ---------- queries ---------- */
 
+  // Never use the unfiltered graph to answer a restricted request. Single-flight
+  // replay is bounded, keyed by the exact evidence set and rechecked on reads.
+  private async materialize(group: string, key: string, notes: EpisodicNode[], digest:string,
+    fingerprint: (notes:EpisodicNode[])=>string) {
+    const store = this.zep.store;
+    const prior = this.projections.get(key);
+    let prefix = await store.readViewSnapshot?.(group,key);
+    if (!store.readViewSnapshot && prior) {
+      const previous = await prior.pending.catch(()=>null);
+      if (previous) prefix = {length:(await previous.zep.store.getEpisodes(group)).length,
+        digest:prior.digest, graph:previous.zep.snapshot()};
+    }
+    if (prefix && (prefix.length>notes.length || prefix.digest!==fingerprint(notes.slice(0,prefix.length))))
+      prefix=undefined;
+    const view = await this.zep.projectSources(notes,prefix);
+    if (notes.length && store.saveViewSnapshot && prefix?.digest!==digest) {
+      const graph = JSON.stringify({entities:await view.store.getEntities(group),facts:await view.store.getFacts(group)});
+      await store.saveViewSnapshot(group,key,notes.map(n=>n.uuid),{length:notes.length,digest,graph});
+    }
+    return view;
+  }
+
+  private async readView(p: Principal, requested?: string): Promise<MemoryService> {
+    const group = resolveGroup(p, requested);
+    if (!p.readSources) return this;
+    if (!this.sourceViews) throw new ServiceError(403, 'source-limited access: use list_episodes and get_episode');
+    const selected = async () => (await this.zep.store.getEpisodes(group))
+      .filter(e => this.readable(p, e))
+      .sort((a,b) => +a.createdAt - +b.createdAt || cmp(a.uuid,b.uuid));
+    const fingerprint = (notes: EpisodicNode[]) => createHash('sha256').update(JSON.stringify(notes)).digest('hex');
+    const notes = await selected();
+    // Unknown IDs do not produce distinct caches or extra model work.
+    const key = createHash('sha256').update(JSON.stringify([
+      'v1',group, this.zep.store.embeddingDims, process.env.MINIZEP_EMBED_MODEL,
+      process.env.MINIZEP_LLM_MODEL, [...new Set(notes.map(e=>e.writer!.source_id))].sort(),
+    ])).digest('hex');
+    const digest = fingerprint(notes);
+    let item = this.projections.get(key);
+    if (item?.digest !== digest) {
+      if (this.activeReplays >= 4) throw new ServiceError(503, 'Source views busy. Retry or use list_episodes.');
+      this.activeReplays++;
+      if (this.projections.size >= 24) this.projections.delete(this.projections.keys().next().value!);
+      const pending = this.materialize(group,key,notes,digest,fingerprint).then(zep => {
+        const isolated = new MemoryService({ zep, jobs: this.jobs, retryMax: this.retryMax, searchSettings: this.searchSettings });
+        isolated.projected = true;
+        return isolated;
+      }).finally(() => { this.activeReplays--; });
+      item = { digest, pending };
+      this.projections.set(key, item);
+    }
+    try {
+      const view = await item.pending;
+      if (digest === fingerprint(await selected()) && this.projections.get(key) === item) {
+        if (p.tokenId && this.refreshOwner) {
+          const current = await this.refreshOwner(p.tokenId);
+          if (!current || !permits(current, group) ||
+              (current.readSources && notes.some(e => !current.readSources!.includes(e.writer!.source_id)))) {
+            throw new ServiceError(403, 'source access changed');
+          }
+        }
+        return view;
+      }
+    } catch (err) {
+      if (err instanceof ServiceError) throw err;
+      if (this.projections.get(key) === item) this.projections.delete(key);
+    }
+    throw new ServiceError(503, 'Source view unavailable. Retry or use list_episodes.');
+  }
+
+  private readable(p: Principal, e: EpisodicNode) {
+    return !p.readSources || (!!e.writer && p.readSources.includes(e.writer.source_id) && e.status !== 'forgotten');
+  }
+
+  /** Resolve on every request. Never mutate the shared engine or cache a token's preference in an MCP session. */
+  private async profiles(p: Principal, groups: string[]) {
+    const [tokens, projects] = await Promise.all([
+      this.searchSettings?.getProfiles('token', [p.id]),
+      this.searchSettings?.getProfiles('project', groups),
+    ]);
+    const token = tokens?.get(p.id);
+    return (group: string) => {
+      const project = projects?.get(group);
+      const profile = token ?? project ?? this.zep.profile;
+      return {
+        search_profile: profile,
+        profile_source: token ? 'token' : project ? 'project' : 'server',
+        token_profile: token ?? 'inherit',
+        project_profile: project ?? 'inherit',
+        min_cosine: this.zep.threshold(profile),
+      };
+    };
+  }
+
   async search(p: Principal, input: SearchInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.searchInView(p, input);
+  }
+
+  private async searchInView(p: Principal, input: SearchInput) {
     const group = resolveGroup(p, input.group_id);
+    const settings = (await this.profiles(p, [group]))(group);
     const { results, degraded } = await this.zep.searchFactsDetailed(input.query, {
+      profile: settings.search_profile,
       groupId: group,
       limit: input.limit ?? 10,
       at: parseInstant(input.at, 'at'),
       asOf: parseInstant(input.as_of, 'as_of'),
       includeHistorical: input.include_historical ?? false,
     });
-    return { group_id: group, degraded, facts: results.map(factRow) };
+    return { group_id: group, ...settings, degraded, facts: await this.withSources(results.map(factRow), group) };
   }
 
   async factsAbout(p: Principal, input: FactsAboutInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.factsAboutInView(p, input);
+  }
+
+  private async factsAboutInView(p: Principal, input: FactsAboutInput) {
     const group = resolveGroup(p, input.group_id);
     const r = await this.zep.factsAboutDetailed(input.entity, {
       groupId: group,
@@ -557,43 +1049,95 @@ export class MemoryService {
     return {
       group_id: group,
       entity: r.entity ? entityRow(r.entity) : null,
-      facts: r.facts.map(factRow),
+      facts: await this.withSources(r.facts.map(factRow), group),
       candidates: r.candidates.map(entityRow),
     };
   }
 
   async factsAt(p: Principal, input: FactsAtInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.factsAtInView(p, input);
+  }
+
+  private async factsAtInView(p: Principal, input: FactsAtInput) {
     const group = resolveGroup(p, input.group_id);
     const at = parseInstant(input.at, 'at') ?? new Date();
     const rows = await this.zep.factsAt(at, group, {
       asOf: parseInstant(input.as_of, 'as_of'),
       limit: input.limit ?? 100,
     });
-    return { group_id: group, at: at.toISOString(), facts: rows.map(factRow) };
+    return { group_id: group, at: at.toISOString(), facts: await this.withSources(rows.map(factRow), group) };
   }
 
   async entities(p: Principal, input: EntitiesInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.entitiesInView(p, input);
+  }
+
+  private async entitiesInView(p: Principal, input: EntitiesInput) {
     const group = resolveGroup(p, input.group_id);
     const q = input.query?.toLowerCase();
-    const rows = (await this.zep.store.getEntities(group))
+    const rows = (await this.zep.store.getEntities(group,true))
       .filter((e) => !q || e.name.toLowerCase().includes(q) || e.summary.toLowerCase().includes(q))
-      .slice(0, input.limit ?? 50);
-    return { group_id: group, entities: rows.map(entityRow) };
+      .sort((a,b) => +a.createdAt - +b.createdAt || cmp(a.uuid,b.uuid));
+    const start = input.offset ?? 0;
+    const page = rows.slice(start, start + (input.limit ?? 50));
+    return { group_id: group, total: rows.length, entities: page.map(entityRow) };
   }
 
   async episodes(p: Principal, input: EpisodesInput) {
     const group = resolveGroup(p, input.group_id);
-    const rows = (await this.zep.store.getEpisodes(group))
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .slice(0, input.limit ?? 20);
-    return { group_id: group, episodes: rows.map(episodeRow) };
+    const q = input.query?.trim().toLowerCase();
+    const known = parseInstant(input.as_of, 'as_of');
+    const visible = (await this.zep.store.getEpisodes(group)).filter(e => this.readable(p, e));
+    const failedInGroup = visible.filter(e => e.status === 'failed').length;
+    // Derive counts after authorization and before slicing. No hidden source
+    // can influence counts, including when searching by a reference.
+    const matches = visible.filter(e => {
+      if (known && e.createdAt > known) return false;
+      if (input.format && e.source !== input.format) return false;
+      if (input.source_id && (e.writer?.source_id ?? 'unknown') !== input.source_id) return false;
+      const ref = e.sourceRef && sourceRefRow(e.sourceRef);
+      const key = input.reference;
+      if (key === 'none' && ref) return false;
+      if (key === 'any' && !ref) return false;
+      if (key && key !== 'any' && key !== 'none' && !ref?.[key]) return false;
+      return !q || [e.uuid,e.name,e.content,...Object.values(ref ?? {})]
+        .some(value => typeof value === 'string' && value.toLowerCase().includes(q));
+    });
+    const counts = { processed: 0, pending: 0, failed: 0, forgotten: 0 };
+    for (const e of matches) counts[e.status ?? 'processed']++;
+    const rows = matches.filter(e => !input.status || (e.status ?? 'processed') === input.status)
+      .sort((a,b) => +b.createdAt - +a.createdAt || cmp(a.uuid,b.uuid));
+    const offset = input.offset ?? 0;
+    return {
+      group_id: group, total: rows.length, counts, failed_in_group: failedInGroup,
+      episodes: rows.slice(offset, offset + (input.limit ?? 20))
+        .map(e => episodeRow(p.readSources ? { ...e, error: undefined } : e)),
+    };
   }
 
   /** One episode with the facts it produced (first evidence) and reinforced. */
   async episode(p: Principal, input: EpisodeInputShape) {
+    if (!this.sourceViews || !p.readSources) return this.episodeInView(p, input);
+    // Keep raw evidence available during a provider outage.
+    const view = await this.readView(p, input.group_id).catch(err => {
+      if (err instanceof ServiceError && err.status === 503) return this;
+      throw err;
+    });
+    return view.episodeInView(p, input);
+  }
+
+  private async episodeInView(p: Principal, input: EpisodeInputShape) {
     const group = resolveGroup(p, input.group_id);
+    if (p.readSources && !this.projected) {
+      const id = normaliseId(input.id, 'episode');
+      const visible = (await this.zep.store.getEpisodes(group)).filter(e => this.readable(p, e));
+      const e = pickByPrefix(visible, id, 'episode');
+      return { episode: episodeRow({ ...e, error: undefined }), facts: [], reinforced: [] };
+    }
     const episode = await this.findEpisode(group, input.id);
-    const mine = (await this.zep.store.getFacts(group)).filter((f) => f.episodes.includes(episode.uuid));
+    const mine = (await this.zep.store.getFacts(group,true)).filter((f) => f.episodes.includes(episode.uuid));
     const rows = await this.withNames(mine);
     return {
       episode: episodeRow(episode),
@@ -606,7 +1150,7 @@ export class MemoryService {
     const group = resolveGroup(p, input.group_id, 'write');
     const id = normaliseId(input.uuid, 'fact');
     const at = parseInstant(input.at, 'at');
-    const uuid = UUID_RE.test(id) ? id : pickByPrefix(await this.zep.store.getFacts(group), id, 'fact').uuid;
+    const uuid = UUID_RE.test(id) ? id : pickByPrefix(await this.zep.store.getFacts(group,true), id, 'fact').uuid;
     try {
       const fact = await this.zep.ingest.invalidateFact(uuid, {
         groupId: group,
@@ -629,7 +1173,7 @@ export class MemoryService {
     const group = resolveGroup(p, input.group_id, 'write');
     const id = normaliseId(input.uuid, 'fact');
     const invalidAt = parseInstant(input.invalid_at, 'invalid_at');
-    const uuid = UUID_RE.test(id) ? id : pickByPrefix(await this.zep.store.getFacts(group), id, 'fact').uuid;
+    const uuid = UUID_RE.test(id) ? id : pickByPrefix(await this.zep.store.getFacts(group,true), id, 'fact').uuid;
     try {
       const r = await this.zep.ingest.reopenFact(uuid, { groupId: group, reason: input.reason, invalidAt });
       this.persistence?.schedule(this.zep);
@@ -652,6 +1196,7 @@ export class MemoryService {
     const episode = await this.findEpisode(group, input.id);
     try {
       const r = await this.zep.ingest.forgetEpisode(episode.uuid, { groupId: group, reason: input.reason });
+      this.projections.clear();
       this.persistence?.schedule(this.zep);
       const [retracted, unlinked, stillClosed, unmarked, copies, previous] = await Promise.all(
         [
@@ -689,11 +1234,16 @@ export class MemoryService {
   }
 
   async stats(p: Principal, input: GroupInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.statsInView(p, input);
+  }
+
+  private async statsInView(p: Principal, input: GroupInput) {
     const group = resolveGroup(p, input.group_id);
     const [episodes, entities, facts] = await Promise.all([
       this.zep.store.getEpisodes(group),
-      this.zep.store.getEntities(group),
-      this.zep.store.getFacts(group),
+      this.zep.store.getEntities(group,true),
+      this.zep.store.getFacts(group,true),
     ]);
     const now = new Date();
     const active = facts.filter((f) => isFactActive(f, now)).length;
@@ -711,7 +1261,7 @@ export class MemoryService {
       entities: entities.length,
       facts: { total: facts.length, active, historical: facts.length - active },
       // scoped to the group: a token must not learn how busy other tenants are
-      jobs: this.jobs.statsFor((j) => j.group === group),
+      jobs: this.jobs.statsFor((j) => !p.readSources && j.group === group),
     };
   }
 
@@ -722,12 +1272,17 @@ export class MemoryService {
    * the whole group, so colours and time ticks stay put while time moves.
    */
   async graph(p: Principal, input: GraphInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.graphInView(p, input);
+  }
+
+  private async graphInView(p: Principal, input: GraphInput) {
     const group = resolveGroup(p, input.group_id);
     const at = parseInstant(input.at, 'at') ?? new Date();
     const asOf = parseInstant(input.as_of, 'as_of') ?? new Date();
     const history = input.history ?? false;
     const limit = input.limit ?? 500;
-    const [facts, entities] = await Promise.all([this.zep.store.getFacts(group), this.zep.store.getEntities(group)]);
+    const [facts, entities] = await Promise.all([this.zep.store.getFacts(group,true), this.zep.store.getEntities(group,true)]);
     const byId = new Map(entities.map((e) => [e.uuid, e]));
 
     let edges: GraphEdge[] = [];
@@ -743,6 +1298,7 @@ export class MemoryService {
       (a, b) =>
         Number(b.state === 'active') - Number(a.state === 'active') || cmp(b.created_at, a.created_at),
     );
+    const matching_edges = edges.length;
     const edgesTruncated = edges.length > limit;
     if (edgesTruncated) edges = edges.slice(0, limit);
 
@@ -799,6 +1355,7 @@ export class MemoryService {
         edges: edges.length,
         hidden_edges: facts.length - edges.length,
       },
+      matching_edges,
       truncated,
     };
   }
@@ -809,13 +1366,18 @@ export class MemoryService {
    * and the episodes those facts came from.
    */
   async entity(p: Principal, input: EntityInput) {
+    const view = await this.readView(p, input.group_id);
+    return view.entityInView(p, input);
+  }
+
+  private async entityInView(p: Principal, input: EntityInput) {
     const group = resolveGroup(p, input.group_id);
     const id = normaliseId(input.id, 'entity');
     const at = parseInstant(input.at, 'at') ?? new Date();
     const asOf = parseInstant(input.as_of, 'as_of') ?? new Date();
     const entity = UUID_RE.test(id)
       ? await this.zep.store.getEntity(id).then((e) => (e && e.groupId === group ? e : undefined))
-      : pickByPrefix(await this.zep.store.getEntities(group), id, 'entity');
+      : pickByPrefix(await this.zep.store.getEntities(group,true), id, 'entity');
     if (!entity) throw new ServiceError(404, 'entity not found');
 
     const touching = (await this.zep.store.getFactsForEntity(entity.uuid)).filter((f) => f.groupId === group);
@@ -861,20 +1423,35 @@ export class MemoryService {
    * group that holds data.
    */
   async groups(p: Principal) {
-    const store = this.zep.store;
-    const ids = (await this.visibleGroups(p)) ?? (await this.storedGroups());
+    const known = (await this.visibleGroups(p)) ?? (await this.storedGroups());
+    const projects = this.projects ? await this.projects() : [];
+    const ids = [...new Set([...known, ...projects.filter(g => permits(p, g))])];
     const now = new Date();
+    const profiles = await this.profiles(p, ids);
     const rows = await Promise.all(
       ids.map(async (group) => {
+        const projected = p.readSources && this.sourceViews ? await this.readView(p, group).catch(err => {
+          if (err instanceof ServiceError && err.status === 503) return null;
+          throw err;
+        }) : null;
+        const store = (projected ?? this).zep.store;
+        const rawOnly = p.readSources && !projected;
         const [episodes, entities, facts] = await Promise.all([
-          store.getEpisodes(group),
-          store.getEntities(group),
-          store.getFacts(group),
+          store.getEpisodes(group).then(rows => rows.filter(e => this.readable(p, e))),
+          rawOnly ? [] : store.getEntities(group,true),
+          rawOnly ? [] : store.getFacts(group,true),
         ]);
         const last = episodes.reduce<Date | undefined>((m, e) => (!m || e.createdAt > m ? e.createdAt : m), undefined);
         return {
           group_id: group,
           role: roleIn(p, group)!,
+          ...profiles(group),
+          ...(rawOnly && { raw_only: true }),
+          ...(this.sourceViews && {
+            sources: writerCounts(episodes),
+            unknown_source: episodes.filter(e => !e.writer && e.status !== 'forgotten').length,
+            forgotten_episodes: episodes.filter(e => e.status === 'forgotten').length,
+          }),
           entities: entities.length,
           facts: facts.length,
           active_facts: facts.filter((f) => isFactActive(f, now)).length,
@@ -888,13 +1465,17 @@ export class MemoryService {
       (a, b) =>
         cmp(b.last_episode_at ?? '', a.last_episode_at ?? '') || cmp(a.group_id, b.group_id),
     );
-    return { default_group: p.defaultGroup, groups: rows };
+    return { default_group: p.defaultGroup, bound_group: p.boundGroup ?? null, groups: rows,
+      server_profile: this.zep.profile, token_profile: profiles(p.defaultGroup).token_profile };
   }
 
   /** Server details for an authenticated caller (what /health used to expose). */
   async status(p: Principal) {
     return {
       ok: true,
+      source_views: this.sourceViews,
+      embedding: this.zep.embedder.status?.(),
+      retry_interval_ms: this.retryIntervalMs,
       store: this.storeLabel,
       llm: this.llmLabel,
       default_group: p.defaultGroup,
@@ -902,7 +1483,7 @@ export class MemoryService {
       groups: unrestricted(p) ? null : effectiveGrants(p).map((g) => g.pattern),
       jobs: this.jobs.statsFor((j) => this.canSee(p, j)),
       /** over the caller's groups: failed episodes, and those the background retry gave up on */
-      episodes: await this.failures(p),
+      episodes: p.readSources ? null : await this.failures(p),
       /** the zone relative dates in ingested text are resolved in */
       timezone: displayTimeZone(),
     };
@@ -936,10 +1517,10 @@ export class MemoryService {
    * readable. Undefined for a caller allowed any group.
    */
   private async visibleGroups(p: Principal): Promise<string[] | undefined> {
-    if (unrestricted(p)) return undefined;
+    if (unrestricted(p) && !p.readSources) return undefined;
     const patterns = [...effectiveGrants(p).map((g) => g.pattern), p.defaultGroup];
     const exact = patterns.filter((g) => !g.endsWith('*'));
-    const stored = patterns.length > exact.length ? await this.storedGroups() : [];
+    const stored = !p.readSources && patterns.length > exact.length ? await this.storedGroups() : [];
     const matched = stored.filter((g) => patterns.some((pattern) => pattern.endsWith('*') && matchesPattern(pattern, g)));
     return [...new Set([...exact, ...matched])].filter((g) => permits(p, g));
   }
@@ -1014,16 +1595,41 @@ export class MemoryService {
       facts,
       reinforced,
       invalidated,
+      resolved: r.resolved.map((x) => ({ mention: x.mention, entity: x.name })),
       dropped: { ...r.dropped },
     };
   }
 
-  /** Fact rows with endpoint names, looking up only the entities not already known. */
+  /** Fact rows with endpoint names (looking up only the entities not already known) and sources. */
   private async withNames(edges: EntityEdge[], known = new Map<string, string>()): Promise<FactRow[]> {
     const names = await this.nameMap(edges, known);
-    return edges.map((f) =>
+    const rows = edges.map((f) =>
       factRow({ fact: f, sourceName: names.get(f.sourceNodeUuid)!, targetName: names.get(f.targetNodeUuid)! }),
     );
+    return edges.length ? this.withSources(rows, edges[0].groupId) : rows;
+  }
+
+  /**
+   * The rows with `sources`: the supporting episodes that name their
+   * authoritative record (source_ref), oldest first. A row none of whose
+   * episodes names one is left as it is.
+   */
+  private async withSources(rows: FactRow[], group: string): Promise<FactRow[]> {
+    const ids = [...new Set(rows.flatMap((r) => r.episodes))];
+    if (ids.length === 0) return rows;
+    const cited = new Map((await this.zep.store.getEpisodeSources(group, ids)).map((e) => [e.uuid, e]));
+    if (cited.size === 0) return rows;
+    return rows.map((r) => {
+      const sources = r.episodes.flatMap((id) => {
+        const e = cited.get(id);
+        return e?.sourceRef ? [{ episode: e.uuid, name: e.name, source_ref: sourceRefRow(e.sourceRef) }] : [];
+      });
+      const writers = r.episodes.flatMap(episode => {
+        const w = cited.get(episode)?.writer;
+        return w ? [{ episode, source_id: w.source_id, label: w.label }] : [];
+      });
+      return { ...r, ...(sources.length && { sources }), ...(writers.length && { writers }) };
+    });
   }
 
   /** uuid -> name for every endpoint of `edges` (a missing entity shows its uuid). */
@@ -1052,6 +1658,7 @@ function emptyResult(episode: EpisodicNode): IngestResult {
     facts: [],
     reinforced: [],
     invalidated: [],
+    resolved: [],
     dropped: { entities: 0, facts: 0, invalidations: 0 },
   };
 }

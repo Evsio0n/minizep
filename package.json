@@ -5,6 +5,9 @@
   "type": "module",
   "license": "UNLICENSED",
   "private": true,
+  "repository": { "type": "git", "url": "git+https://github.com/Evsio0n/minizep.git" },
+  "bugs": { "url": "https://github.com/Evsio0n/minizep/issues" },
+  "homepage": "https://github.com/Evsio0n/minizep#readme",
   "engines": {
     "node": ">=20.11"
   },
@@ -73,8 +76,9 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "jose": "^6.2.12",
     "pg": "^8.23.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   }
 }

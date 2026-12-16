@@ -4,20 +4,35 @@ import { Minizep, OpenAICompatLLM, FallbackEmbedder, MockLLMProvider } from '../
 import { buildExtractionPrompt, buildLLM, formatReferenceTime, parseContradiction } from '../src/provider/openai-llm.js';
 import { HashEmbedder, type Embedder } from '../src/provider/interfaces.js';
 
-type ChatBody = { messages: { role: string; content: string }[]; response_format?: unknown };
+type ChatBody = { messages: { role: string; content: string }[]; response_format?: unknown; max_tokens?: number; thinking?: unknown };
+
+/** A reply that never comes: only the request's signal (its timeout) ends it. */
+const NO_ANSWER = Symbol('no answer');
 
 /**
  * Replaces global fetch with a chat-completions stub for the duration of `fn`.
  * `reply` sees the parsed request body and returns the assistant's content
- * (a string as it is, anything else as JSON). Nothing leaves the process.
+ * (a string as it is, anything else as JSON), the whole Response, or
+ * NO_ANSWER. Nothing leaves the process.
  */
 async function withChatStub<T>(reply: (body: ChatBody) => unknown, fn: (requests: ChatBody[]) => Promise<T>): Promise<T> {
   const requests: ChatBody[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown; signal?: AbortSignal }) => {
     const body = JSON.parse(String(init?.body));
     requests.push(body);
     const answer = reply(body);
+    if (answer === NO_ANSWER) {
+      // a pending request keeps the process alive, as an open socket does (AbortSignal.timeout does not)
+      const alive = setInterval(() => undefined, 1000);
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener('abort', () => {
+          clearInterval(alive);
+          reject(init.signal!.reason);
+        }),
+      );
+    }
+    if (answer instanceof Response) return answer;
     const content = typeof answer === 'string' ? answer : JSON.stringify(answer);
     return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
   }) as typeof fetch;
@@ -100,6 +115,10 @@ test('provider: the extraction prompt carries the reference time, known summarie
       assert.match(system, /member of several teams, runs several jobs\): a new target there ends nothing/);
       assert.match(system, /A negation \("does not replace", "is not part of", 并不取代\) never sets it/);
       assert.match(system, /A negated relationship \("X does not replace Y", "X is not part of Y"\) is neither a fact nor an\s+invalidation/);
+      // a qualified name is another entity: "unified KEEP" is not the known "KEEP"
+      assert.match(system, /A name with a qualifier \("unified KEEP", "U arm", "seed 2",\s+"job 749", "KEEP 試驗模型"\) is a different entity/);
+      assert.match(system, /-> the result belongs to "unified KEEP" \(or the known entity with that qualifier\), never "KEEP"/);
+      assert.match(user, /Known entities \(reuse a name exactly, and only for the same referent;/);
     },
   );
 });
@@ -139,8 +158,8 @@ test('provider: start dates are shown as calendar days of the configured zone, l
   );
 });
 
-test('provider: buildLLM fails on an invalid MINIZEP_TIMEZONE instead of falling back to the mock extractor', () => {
-  const keys = ['MINIZEP_LLM_API_KEY', 'MINIZEP_LLM_BASE_URL', 'MINIZEP_TIMEZONE', 'MINIZEP_REQUIRE_REAL_PROVIDERS'] as const;
+test('provider: buildLLM fails on an invalid MINIZEP_TIMEZONE, MINIZEP_LLM_EXTRA_BODY or MINIZEP_LLM_TIMEOUT_MS instead of falling back to the mock extractor', () => {
+  const keys = ['MINIZEP_LLM_API_KEY', 'MINIZEP_LLM_BASE_URL', 'MINIZEP_TIMEZONE', 'MINIZEP_REQUIRE_REAL_PROVIDERS', 'MINIZEP_LLM_EXTRA_BODY', 'MINIZEP_LLM_TIMEOUT_MS'] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   try {
     process.env.MINIZEP_LLM_API_KEY = 'test';
@@ -149,6 +168,13 @@ test('provider: buildLLM fails on an invalid MINIZEP_TIMEZONE instead of falling
     process.env.MINIZEP_TIMEZONE = 'Asia/Shanghia';
     assert.throws(() => buildLLM(), /invalid time zone "Asia\/Shanghia"/);
     process.env.MINIZEP_TIMEZONE = 'Asia/Shanghai';
+    process.env.MINIZEP_LLM_EXTRA_BODY = '{thinking: off}';
+    assert.throws(() => buildLLM(), /MINIZEP_LLM_EXTRA_BODY is not valid JSON/);
+    process.env.MINIZEP_LLM_EXTRA_BODY = '{"thinking": {"type": "disabled"}}';
+    // beyond what a Node timer takes, every request would time out after 1 ms
+    process.env.MINIZEP_LLM_TIMEOUT_MS = '3000000000';
+    assert.throws(() => buildLLM(), /MINIZEP_LLM_TIMEOUT_MS must be an integer from 1 to 2147483647/);
+    process.env.MINIZEP_LLM_TIMEOUT_MS = '300000';
     assert.ok(buildLLM().llm instanceof OpenAICompatLLM);
   } finally {
     for (const k of keys) {
@@ -161,7 +187,10 @@ test('provider: buildLLM fails on an invalid MINIZEP_TIMEZONE instead of falling
 test('provider: facts may reference known entities that the reply did not list again', async () => {
   await withChatStub(
     () => ({
-      entities: [{ name: 'Globex', labels: ['Organization'], summary: '' }],
+      entities: [
+        { name: 'Globex', labels: ['Organization'], summary: '' },
+        { name: 'Alice Chen', mention: 'She', labels: ['Person'], summary: '' },
+      ],
       facts: [
         { sourceName: 'Alice Chen', targetName: 'Globex', relation: 'WORKS_AT', fact: 'Alice Chen joined Globex', validAt: '2026-02-27T00:00:00+00:00', replacesPrevious: true },
         { sourceName: 'Alice Chen', targetName: 'Globex', relation: 'OWNS_SHARES_IN', fact: 'Alice Chen owns shares in Globex', replacesPrevious: 'yes' },
@@ -173,6 +202,7 @@ test('provider: facts may reference known entities that the reply did not list a
       assert.equal(out.facts.length, 2, 'the pipeline, not the provider, decides whether an endpoint resolves');
       assert.equal(out.facts[0].validAt?.toISOString(), '2026-02-27T00:00:00.000Z');
       assert.deepEqual(out.facts.map((f) => f.replacesPrevious), [true, undefined], 'only an explicit true replaces');
+      assert.deepEqual(out.entities.map((e) => e.mention), [undefined, 'She'], 'the mention is optional');
     },
   );
 });
@@ -211,7 +241,7 @@ test('provider: detectContradiction uses its own prompt and returns the indexes 
 });
 
 test('provider: JSON mode is asked for, and a reply that does not parse is sent back once before the call fails', async () => {
-  let replies = ['{"entities": [}', '{"entities":[{"name":"Alice","labels":["Person"],"summary":"Engineer."}]}'];
+  let replies: unknown[] = ['{"entities": [}', '{"entities":[{"name":"Alice","labels":["Person"],"summary":"Engineer."}]}'];
   await withChatStub(
     () => replies.shift() ?? 'unused',
     async (requests) => {
@@ -233,6 +263,31 @@ test('provider: JSON mode is asked for, and a reply that does not parse is sent 
       );
       assert.equal(requests.length, 4);
       assert.match(requests[3].messages[3].content, /not valid JSON: no JSON object\./);
+
+      // a reply cut off by max_tokens (the reasoning took the budget) is no reply to repair:
+      // the same question goes again with the budget doubled, with the extra body fields
+      const cutOff = {
+        choices: [{ message: { content: '{"entities":[{"name":"Al' }, finish_reason: 'length' }],
+        usage: { completion_tokens: 8000, completion_tokens_details: { reasoning_tokens: 7400 } },
+      };
+      replies = [new Response(JSON.stringify(cutOff)), '{"entities":[{"name":"Alice","labels":["Person"],"summary":"Engineer."}]}'];
+      const thinking = { type: 'disabled' };
+      const llm = new OpenAICompatLLM({
+        baseUrl: 'http://llm.invalid', apiKey: 'test', model: 'stub', timeZone: 'UTC', retries: 1,
+        extraBody: { thinking, max_tokens: 1 },
+      });
+      assert.deepEqual((await llm.extract('Alice is an engineer.', [])).entities.map((e) => e.name), ['Alice']);
+      assert.equal(requests.length, 6);
+      const [cut, larger] = requests.slice(4);
+      assert.deepEqual(larger.messages, cut.messages, 'no repair round');
+      assert.deepEqual([cut.max_tokens, larger.max_tokens], [8000, 16000]);
+      assert.deepEqual([cut.thinking, larger.thinking], [thinking, thinking]);
+
+      // the larger budget has twice the time; timed out all the same, it is not asked again
+      replies = [new Response(JSON.stringify(cutOff)), NO_ANSWER, 'unused'];
+      const slow = new OpenAICompatLLM({ baseUrl: 'http://llm.invalid', apiKey: 'test', model: 'stub', timeZone: 'UTC', retries: 3, timeoutMs: 20 });
+      await assert.rejects(slow.extract('Alice is an engineer.', []), /timed out after 40ms at max_tokens=16000, .*not sent again/);
+      assert.deepEqual(requests.slice(6).map((r) => r.max_tokens), [8000, 16000]);
     },
   );
 

@@ -24,7 +24,8 @@ export const TOKENS = 'tokA:teamA,tokB:teamB,tokC:teamC|shared';
 /**
  * The rule-based mock extractor ("Alice works at Acme"), plus switches a test
  * can flip: fail like an LLM answering HTTP 500, or hold every call until
- * released (to observe queued and in-flight work).
+ * released (to observe queued and in-flight work). A held call that is
+ * cancelled (its context's signal) stops, as a real request does.
  */
 export class ControlledLLM implements LLMProvider {
   private readonly inner = new MockLLMProvider();
@@ -52,7 +53,14 @@ export class ControlledLLM implements LLMProvider {
     options?: ExtractOptions,
   ): Promise<ExtractionResult> {
     this.calls++;
-    if (this.gate) await this.gate;
+    const signal = options?.context?.signal;
+    signal?.throwIfAborted();
+    if (this.gate) {
+      await Promise.race([
+        this.gate,
+        new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true })),
+      ]);
+    }
     await new Promise((r) => setTimeout(r, 1));
     if (this.failWith) throw new Error(this.failWith);
     return this.inner.extract(content, known, knownFacts, options);
@@ -92,11 +100,13 @@ export async function startServer(
   };
 }
 
+/** An MCP client of `base`; `path` may bind a group (`/mcp?group=g`). */
 export async function connect(
   base: string,
   token?: string,
+  path = '/mcp',
 ): Promise<{ client: Client; transport: StreamableHTTPClientTransport }> {
-  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+  const transport = new StreamableHTTPClientTransport(new URL(`${base}${path}`), {
     requestInit: token ? { headers: { authorization: `Bearer ${token}` } } : {},
   });
   const client = new Client({ name: 'minizep-test', version: '1.0.0' });
@@ -123,15 +133,16 @@ export async function call(client: Client, name: string, args: Record<string, un
   };
 }
 
-/** One raw JSON-RPC request to /mcp, for checks the SDK client would hide. */
+/** One raw JSON-RPC request to /mcp (or `path`), for checks the SDK client would hide. */
 export async function rawMcp(
   base: string,
   token: string,
   sessionId: string,
   method: string,
   params: Record<string, unknown>,
+  path = '/mcp',
 ): Promise<Response> {
-  return fetch(`${base}/mcp`, {
+  return fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,

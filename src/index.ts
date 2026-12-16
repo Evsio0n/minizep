@@ -1,7 +1,7 @@
 import { MemoryGraphStore, isSnapshotable, type GraphStore } from './store/memory-store.js';
 import { IngestPipeline, mentions } from './pipeline/ingest.js';
 import { bm25Scores, cosineSimilarity } from './search/retrieval.js';
-import { DEFAULT_MIN_COSINE, graphDistances, neighboursOf, rerank, type SearchCandidate } from './search/rerank.js';
+import { RANKING, rankingProfile, type RankingProfile, graphDistances, neighboursOf, rerank, type SearchCandidate } from './search/rerank.js';
 import { HashEmbedder, MockLLMProvider, type Embedder, type LLMProvider } from './provider/index.js';
 import type { EntityEdge, EntityNode, FactWithContext } from './model/types.js';
 import { isFactActive, isFactKnown } from './model/types.js';
@@ -11,6 +11,9 @@ import { isFactActive, isFactKnown } from './model/types.js';
  * When present, search no longer loads every fact into Node.
  */
 export interface SearchCapableStore extends GraphStore {
+  /** Optional pair for stores that can match names without transferring their vectors. */
+  entityNames?(groupId?: string): Promise<Pick<EntityNode, 'name' | 'uuid'>[]>;
+  nearestEntityIds?(vector: number[], groupId: string | undefined, minimum: number, limit: number): Promise<string[]>;
   /** activeAt null = no valid-time filter; asOf = knowledge-time cut (default now) */
   searchFactsByVector(
     embedding: number[],
@@ -52,6 +55,10 @@ function isSearchCapable(store: GraphStore): store is SearchCapableStore {
 }
 
 export interface SearchOptions {
+  /** Internal per-request selection, resolved from authenticated settings. */
+  profile?: RankingProfile;
+  /** In-process evaluator only. Not accepted by any HTTP or MCP input schema. */
+  inspectCandidates?: (rows: readonly SearchCandidate[], distance: ReadonlyMap<string,number>) => void;
   groupId?: string;
   limit?: number;
   /** time travel: only facts true at this instant (valid time, default now) */
@@ -115,21 +122,58 @@ const MAX_NEIGHBOURHOOD_FACTS = 200;
 export class Minizep {
   readonly store: GraphStore;
   readonly ingest: IngestPipeline;
+  private readonly llm: LLMProvider;
+  // Share only concurrent embeddings, never results, and drop the key when settled.
+  private readonly pendingQueries = new Map<string, Promise<number[] | undefined>>();
   /** the embedder used for BOTH document and query vectors — they must match */
   readonly embedder: Embedder;
 
-  /** default SearchOptions.minCosine: MINIZEP_SEARCH_MIN_COSINE, else DEFAULT_MIN_COSINE */
+  readonly profile: RankingProfile;
+  /** Explicit threshold > process setting > profile floor. */
   readonly minCosine: number;
+  private readonly cosineOverride?: number;
 
-  constructor(opts?: { store?: GraphStore; llm?: LLMProvider; embedder?: Embedder }) {
+  threshold(profile: RankingProfile): number {
+    return this.cosineOverride ?? RANKING[profile].floor;
+  }
+
+  constructor(opts?: { store?: GraphStore; llm?: LLMProvider; embedder?: Embedder; replay?: boolean; profile?: RankingProfile }) {
     this.store = opts?.store ?? new MemoryGraphStore();
     this.embedder = opts?.embedder ?? new HashEmbedder();
+    this.llm = opts?.llm ?? new MockLLMProvider();
     this.ingest = new IngestPipeline(
       this.store,
-      opts?.llm ?? new MockLLMProvider(),
+      this.llm,
       this.embedder,
+      opts?.replay,
     );
-    this.minCosine = envCosine('MINIZEP_SEARCH_MIN_COSINE', DEFAULT_MIN_COSINE);
+    this.profile = rankingProfile(opts?.profile);
+    if (process.env.MINIZEP_SEARCH_MIN_COSINE?.trim()) {
+      this.cosineOverride = envCosine('MINIZEP_SEARCH_MIN_COSINE', RANKING[this.profile].floor);
+    }
+    this.minCosine = this.threshold(this.profile);
+  }
+
+  /** Re-extract only from approved original texts. No global labels, summaries or edges. */
+  async projectSources(notes: import('./model/types.js').EpisodicNode[], prefix?: { length: number; graph: string }) {
+    const view = new Minizep({ llm: this.llm, embedder: this.embedder, replay: true, profile: this.profile });
+    if (prefix) {
+      view.load(prefix.graph);
+      // PostgreSQL stores derived data only. Restore the authorized evidence from this read.
+      for (const note of notes.slice(0,prefix.length)) await view.store.addEpisode({ ...note, error: undefined });
+    }
+    for (const note of notes.slice(prefix?.length ?? 0)) {
+      const copy = { ...note, error: undefined };
+      if (note.status && note.status !== 'processed') {
+        await view.store.addEpisode(copy);
+        continue;
+      }
+      await view.store.addEpisode({ ...copy, status: 'pending', attempts: 0 });
+      const result = await view.ingest.processEpisode(note.uuid);
+      if (result.status !== 'processed') throw new Error('source extraction failed');
+      await view.store.addEpisode(copy);
+    }
+    return view;
   }
 
   /** Hybrid search over facts (edges). Returns facts with resolved names. */
@@ -147,12 +191,13 @@ export class Minizep {
    * the query names, then a relevance cut.
    */
   async searchFactsDetailed(query: string, opts: SearchOptions = {}): Promise<SearchResult> {
-    const { groupId, limit = 10, at, asOf, includeHistorical = false, minCosine = this.minCosine } = opts;
+    const profile = opts.profile ?? this.profile;
+    const { groupId, limit = 10, at, asOf, includeHistorical = false, minCosine = this.threshold(profile) } = opts;
     // Prefer a store that can run retrieval itself: it avoids loading the whole
     // graph into memory, which is the difference between working at a thousand
     // facts and at a million.
     if (isSearchCapable(this.store)) {
-      return this.searchNatively(query, { groupId, limit, at, asOf, includeHistorical, minCosine });
+      return this.searchNatively(query, { profile, groupId, limit, at, asOf, includeHistorical, minCosine, inspectCandidates: opts.inspectCandidates });
     }
 
     const all = await this.store.getFacts(groupId);
@@ -161,7 +206,7 @@ export class Minizep {
 
     // the query MUST be embedded by the same model that embedded the facts,
     // otherwise the two vectors live in different spaces and the scores are noise
-    const queryVec = await this.embedQuery(query);
+    const queryVec = await this.embedQuery(query, groupId);
 
     // ranking 1: BM25 over fact text + entity names
     const entities = await this.store.getEntities(groupId);
@@ -191,18 +236,29 @@ export class Minizep {
     const anchors = new Set(queryEntities(query, entities, queryVec).map((e) => e.uuid));
     const distance = graphDistances(anchors, neighboursOf(anchors, facts), facts);
     const candidates = mergeCandidates(byText, byVector, facts, cosine);
-    const ranked = rerank(candidates, distance, { limit, minCosine });
+    opts.inspectCandidates?.(candidates, distance);
+    const ranked = rerank(candidates, distance, { limit, minCosine, profile });
     return { results: withContext(ranked, nameOf), degraded: !queryVec };
   }
 
   /** The query vector, or undefined when the embedder is unavailable. */
-  private async embedQuery(query: string): Promise<number[] | undefined> {
-    try {
-      const v = await this.embedder.embed(query);
-      return v?.length ? v : undefined;
-    } catch {
-      return undefined;
-    }
+  private embedQuery(query: string, groupId?: string): Promise<number[] | undefined> {
+    const key = JSON.stringify([groupId, query]);
+    const existing = this.pendingQueries.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(() => this.embedder.embed(query)).then(v => {
+      const dims = this.store.embeddingDims;
+      return v?.length && (!dims || v.length === dims) && v.every(Number.isFinite) ? v : undefined;
+    }).catch(() => undefined).finally(() => this.pendingQueries.delete(key));
+    this.pendingQueries.set(key, pending);
+    return pending;
+  }
+
+  private async names(groupId?: string) {
+    const entities = isSearchCapable(this.store) && this.store.entityNames
+      ? await this.store.entityNames(groupId)
+      : await this.store.getEntities(groupId);
+    return new Map(entities.map(e => [e.uuid, e.name]));
   }
 
   /**
@@ -215,16 +271,23 @@ export class Minizep {
     opts: Required<Pick<SearchOptions, 'limit' | 'minCosine'>> & SearchOptions,
   ): Promise<SearchResult> {
     const store = this.store as SearchCapableStore;
-    const { groupId, limit, at, asOf, includeHistorical, minCosine } = opts;
+    const { groupId, limit, at, asOf, includeHistorical, minCosine, profile } = opts;
     // null activeAt means "do not filter by valid time" (history requested)
     const scope = { groupId, activeAt: includeHistorical ? null : at, asOf };
     const depth = Math.max(limit * 4, 50);
 
-    const queryVec = await this.embedQuery(query);
-    const [byText, byVector, entities] = await Promise.all([
+    const embedding = this.embedQuery(query, groupId);
+    const nearest = store.nearestEntityIds?.bind(store);
+    const names = store.entityNames && nearest ? store.entityNames(groupId) : store.getEntities(groupId);
+    const anchorIds = Promise.all([names, embedding]).then(([rows, vector]) => {
+      const named = queryEntities(query, rows, nearest ? undefined : vector).map(e => e.uuid);
+      if (named.length || !vector || !nearest) return named;
+      return nearest(vector, groupId, QUERY_ENTITY_COSINE, QUERY_ENTITY_MAX);
+    });
+    const [byText, byVector, entities, queryVec, ids] = await Promise.all([
       store.searchFactsByText(query, { ...scope, limit: depth }),
-      queryVec ? store.searchFactsByVector(queryVec, { ...scope, limit: depth }) : [],
-      this.store.getEntities(groupId),
+      embedding.then(vector => vector ? store.searchFactsByVector(vector, { ...scope, limit: depth }) : []),
+      names, embedding, anchorIds,
     ]);
 
     // The neighbourhood: facts touching a query entity, then facts touching
@@ -232,7 +295,7 @@ export class Minizep {
     // rerank gives equal scores). No vector is compared here: a hub entity
     // touches most of its group. These facts are candidates too, as every
     // visible fact is in memory; that matters when the embedder is down.
-    const anchors = new Set(queryEntities(query, entities, queryVec).map((e) => e.uuid));
+    const anchors = new Set(ids);
     const around: EntityEdge[] = [];
     let neighbours = new Set<string>();
     if (anchors.size > 0) {
@@ -278,7 +341,8 @@ export class Minizep {
     const others = [...around, ...byVector.map((r) => r.edge)];
     const candidates = mergeCandidates(byText.map((r) => r.edge), vectorRanked, others, cosine);
     const distance = graphDistances(anchors, neighbours, candidates.map((c) => c.edge));
-    const ranked = rerank(candidates, distance, { limit, minCosine });
+    opts.inspectCandidates?.(candidates, distance);
+    const ranked = rerank(candidates, distance, { limit, minCosine, profile });
     const nameOf = new Map(entities.map((e) => [e.uuid, e.name]));
     return { results: withContext(ranked, nameOf), degraded: !queryVec };
   }
@@ -315,7 +379,7 @@ export class Minizep {
     // semantic tier: other spellings, transliterations, abbreviations
     const rest = all.filter((e) => e.nameEmbedding?.length && !lexical.includes(e));
     if (rest.length === 0) return lexical;
-    const qVec = await this.embedQuery(name.trim());
+    const qVec = await this.embedQuery(name.trim(), opts.groupId);
     if (!qVec) return lexical;
     const semantic = rest
       .map((e) => ({ e, score: cosineSimilarity(e.nameEmbedding!, qVec) }))
@@ -342,7 +406,7 @@ export class Minizep {
     // without a group, the same name may exist in several groups: all of them
     // are the best match
     const chosen = matches.filter((e) => e.name.toLowerCase() === best.name.toLowerCase());
-    const nameOf = new Map((await this.store.getEntities(opts.groupId)).map((e) => [e.uuid, e.name]));
+    const nameOf = await this.names(opts.groupId);
     const seen = new Set<string>();
     const facts: FactWithContext[] = [];
     for (const e of chosen) {
@@ -372,7 +436,7 @@ export class Minizep {
     groupId?: string,
     opts: { asOf?: Date; limit?: number } = {},
   ): Promise<FactWithContext[]> {
-    const nameOf = new Map((await this.store.getEntities(groupId)).map((e) => [e.uuid, e.name]));
+    const nameOf = await this.names(groupId);
     return (await this.store.getFacts(groupId))
       .filter((f) => isFactActive(f, at, opts.asOf))
       .slice(0, opts.limit ?? Infinity)
@@ -418,7 +482,9 @@ function withContext(ranked: { edge: EntityEdge; score: number }[], nameOf: Map<
  * only runs when no name matched: a name that merely shares words with the
  * question can score high by embedding without being what it asks about.
  */
-function queryEntities(query: string, entities: EntityNode[], queryVec?: number[]): EntityNode[] {
+function queryEntities<T extends Pick<EntityNode, 'uuid' | 'name' | 'nameEmbedding'>>(
+  query: string, entities: T[], queryVec?: number[],
+): T[] {
   const text = fold(query);
   const named = entities.filter((e) => mentions(text, fold(e.name)));
   if (named.length > 0 || !queryVec) return named;

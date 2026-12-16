@@ -91,6 +91,9 @@ if (ui?.groups) {
 /* ---------- server ---------- */
 
 const app = createHttpApp({
+  sourceViews: process.env.MINIZEP_SOURCE_VIEWS === '1',
+  oidc: process.env.MINIZEP_OIDC ? JSON.parse(process.env.MINIZEP_OIDC) : undefined,
+  oauth: process.env.MINIZEP_OAUTH ? JSON.parse(process.env.MINIZEP_OAUTH) : undefined,
   zep: rt.zep,
   tokens,
   access: rt.access,

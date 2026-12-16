@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { Minizep } from '../src/index.js';
 import { MemoryGraphStore } from '../src/store/memory-store.js';
 import { PostgresStore } from '../src/store/postgres-store.js';
@@ -14,16 +13,8 @@ const DIMS = 8;
 /** Tests own a dedicated schema: they must not disturb real data, and a
  *  leftover vector(N) column from another run must not break them. */
 const TEST_SCHEMA = 'minizep_test_migrate';
-function resolveUrl(): string | undefined {
-  if (process.env.MINIZEP_TEST_DATABASE_URL) return process.env.MINIZEP_TEST_DATABASE_URL;
-  if (process.env.MINIZEP_DATABASE_URL) return process.env.MINIZEP_DATABASE_URL;
-  try {
-    return readFileSync('/var/tmp/minizep-pg/url', 'utf8').trim();
-  } catch {
-    return undefined;
-  }
-}
-const URL = resolveUrl();
+// Never use the application database for destructive fixtures.
+const URL = process.env.MINIZEP_TEST_DATABASE_URL;
 
 const scenario = (entities: ReturnType<typeof entity>[], facts: ReturnType<typeof fact>[], invs: ReturnType<typeof invalidation>[]): ExtractionResult => ({
   entities,

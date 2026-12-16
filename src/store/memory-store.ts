@@ -1,4 +1,4 @@
-import type { EntityEdge, EntityNode, EpisodicNode, UUID } from '../model/types.js';
+import type { EntityEdge, EntityNode, EpisodicNode, SourceRef, UUID } from '../model/types.js';
 import { isFactActive } from '../model/types.js';
 
 /** Failed episodes, and those tried at least a given number of times (see countFailedEpisodes). */
@@ -7,13 +7,38 @@ export interface FailedEpisodes {
   givenUp: number;
 }
 
+/** What a fact row shows of an episode that names its authoritative record (see getEpisodeSources). */
+export interface EpisodeSource {
+  uuid: UUID;
+  name: string;
+  writer?: EpisodicNode['writer'];
+  sourceRef?: SourceRef;
+}
+
 /**
  * Graph persistence boundary.
  *
  * Every method is async: an in-memory implementation could be synchronous, but
  * a database-backed one cannot, and the pipeline must not care which it has.
  */
+export interface GroupData {
+  episodes: EpisodicNode[];
+  entities: EntityNode[];
+  facts: EntityEdge[];
+}
+
+export interface ViewSnapshot {
+  length: number;
+  digest: string;
+  graph: string;
+}
+
 export interface GraphStore {
+  readViewSnapshot?(group: string, key: string): Promise<ViewSnapshot | undefined>;
+  saveViewSnapshot?(group: string, key: string, ids: string[], snapshot: ViewSnapshot): Promise<void>;
+  transfer?(from:string, to:string, data:GroupData): Promise<void>;
+  lockTransfer?(): Promise<void>;
+  replaceGroup?(group: string, data: GroupData): Promise<void>;
   /** vector length the store accepts, when it is fixed (or already pinned) */
   readonly embeddingDims?: number;
 
@@ -25,6 +50,12 @@ export interface GraphStore {
   /** remove an episode record (used when a failed episode is reprocessed) */
   removeEpisode(uuid: UUID): Promise<void>;
   /**
+   * Those of `uuids` in the group that name their authoritative record
+   * (source_ref), without their text: one read for the facts of a listing,
+   * however many episodes they cite.
+   */
+  getEpisodeSources(groupId: string, uuids: UUID[]): Promise<EpisodeSource[]>;
+  /**
    * The failed episodes of these groups (every group when undefined), and
    * how many of them were tried at least `maxAttempts` times, counted where
    * they are stored. Optional: a caller falls back to getEpisodes().
@@ -35,13 +66,13 @@ export interface GraphStore {
   upsertEntity(node: EntityNode): Promise<void>;
   getEntity(uuid: UUID): Promise<EntityNode | undefined>;
   findEntityByName(groupId: string, name: string): Promise<EntityNode | undefined>;
-  getEntities(groupId?: string): Promise<EntityNode[]>;
+  getEntities(groupId?: string, omitVectors?: boolean): Promise<EntityNode[]>;
 
   // facts
   addFact(edge: EntityEdge): Promise<void>;
   updateFact(edge: EntityEdge): Promise<void>;
   getFact(uuid: UUID): Promise<EntityEdge | undefined>;
-  getFacts(groupId?: string): Promise<EntityEdge[]>;
+  getFacts(groupId?: string, omitVectors?: boolean): Promise<EntityEdge[]>;
   getFactsForEntity(uuid: UUID): Promise<EntityEdge[]>;
   getFactsBetween(a: UUID, b: UUID): Promise<EntityEdge[]>;
 
@@ -104,6 +135,39 @@ export class MemoryGraphStore implements GraphStore, Snapshotable {
     }
   }
 
+  async transfer(from:string,to:string,data:GroupData) {
+    // Called under both group locks. Preserve graph UUIDs and all vectors.
+    for (const row of data.episodes) this.episodes.set(row.uuid,{...row,groupId:to});
+    for (const row of data.facts) this.facts.set(row.uuid,{...row,groupId:to});
+    for (const row of data.entities) {
+      this.byName.delete(from+'::'+row.name.toLowerCase());
+      this.byName.set(to+'::'+row.name.toLowerCase(),row.uuid);
+      this.entities.set(row.uuid,{...row,groupId:to});
+    }
+  }
+
+  async replaceGroup(group: string, data: GroupData) {
+    // No await between removing the old indexes and installing the new ones.
+    for (const [id, e] of this.episodes) if (e.groupId === group) this.episodes.delete(id);
+    for (const [id, f] of this.facts) if (f.groupId === group) this.facts.delete(id);
+    for (const [id, n] of this.entities) {
+      if (n.groupId !== group) continue;
+      this.entities.delete(id);
+      this.byName.delete(group + '::' + n.name.toLowerCase());
+      this.byEntity.delete(id);
+    }
+    for (const e of data.episodes) this.episodes.set(e.uuid, e);
+    for (const n of data.entities) {
+      this.entities.set(n.uuid, n);
+      this.byName.set(group + '::' + n.name.toLowerCase(), n.uuid);
+    }
+    for (const f of data.facts) {
+      this.facts.set(f.uuid, f);
+      this.link(f.sourceNodeUuid, f.uuid);
+      this.link(f.targetNodeUuid, f.uuid);
+    }
+  }
+
   async addEpisode(ep: EpisodicNode): Promise<void> {
     this.episodes.set(ep.uuid, ep);
   }
@@ -115,6 +179,12 @@ export class MemoryGraphStore implements GraphStore, Snapshotable {
   }
   async removeEpisode(uuid: UUID): Promise<void> {
     this.episodes.delete(uuid);
+  }
+  async getEpisodeSources(groupId: string, uuids: UUID[]): Promise<EpisodeSource[]> {
+    return uuids.flatMap((id) => {
+      const e = this.episodes.get(id);
+      return e && (e.sourceRef || e.writer) && e.groupId === groupId ? [{ uuid: e.uuid, name: e.name, ...(e.writer && { writer: e.writer }), sourceRef: e.sourceRef }] : [];
+    });
   }
   async countFailedEpisodes(groupIds: string[] | undefined, maxAttempts: number): Promise<FailedEpisodes> {
     let failed = 0;

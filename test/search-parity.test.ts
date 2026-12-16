@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { Pool } from 'pg';
 import { Minizep } from '../src/index.js';
 import { MemoryGraphStore } from '../src/store/memory-store.js';
@@ -12,16 +11,8 @@ import type { ExtractionResult } from '../src/provider/interfaces.js';
 const DIMS = 64;
 const TEST_SCHEMA = 'minizep_test_search';
 
-function resolveUrl(): string | undefined {
-  if (process.env.MINIZEP_TEST_DATABASE_URL) return process.env.MINIZEP_TEST_DATABASE_URL;
-  if (process.env.MINIZEP_DATABASE_URL) return process.env.MINIZEP_DATABASE_URL;
-  try {
-    return readFileSync('/var/tmp/minizep-pg/url', 'utf8').trim();
-  } catch {
-    return undefined;
-  }
-}
-const URL = resolveUrl();
+// Never use the application database for destructive fixtures.
+const URL = process.env.MINIZEP_TEST_DATABASE_URL;
 
 /** A corpus with one clearly-relevant fact per natural-language query. */
 const CORPUS: Array<{ content: string; result: ExtractionResult }> = [
@@ -332,7 +323,14 @@ if (!URL) {
         return original(...args);
       };
 
+      pg.getEntities = async () => { throw new Error('must not load full entity vectors'); };
       const hits = await dbz.searchFacts('Alice Acme', { groupId: 'g' });
+      const vector = await dbz.embedder.embed('Alice');
+      const alice = await pg.findEntityByName('g', 'Alice');
+      assert.ok(alice);
+      assert.deepEqual(await pg.nearestEntityIds(vector, 'g', 0.99, 3), [alice.uuid]);
+      assert.deepEqual(await pg.nearestEntityIds(vector, 'other', 0.99, 3), []);
+      await dbz.searchFacts('unknown paraphrase', {groupId:'g'});
       assert.ok(hits.length > 0, 'search still returns results');
       assert.equal(bulkReads, 0, 'searchFacts must not read the whole fact table');
     } finally {

@@ -1,4 +1,5 @@
-import type { GraphStore } from '../store/memory-store.js';
+import { createHash } from 'node:crypto';
+import { MemoryGraphStore, type GraphStore, type GroupData } from '../store/memory-store.js';
 import type {
   Embedder,
   ExtractedEntity,
@@ -7,9 +8,10 @@ import type {
   ExtractionResult,
   KnownEntity,
   KnownFact,
+  LLMCallContext,
   LLMProvider,
 } from '../provider/interfaces.js';
-import type { EntityEdge, EntityNode, EpisodicNode } from '../model/types.js';
+import type { EntityEdge, EntityNode, EpisodicNode, SourceRef } from '../model/types.js';
 import { isFactActive, uuid } from '../model/types.js';
 import { KeyedMutex } from '../util/mutex.js';
 import { contentHash, idempotencyKey } from '../util/hash.js';
@@ -26,6 +28,11 @@ export interface IngestResult {
   facts: EntityEdge[];
   /** facts refreshed because the same statement was repeated */
   reinforced: EntityEdge[];
+  /**
+   * known entities the extraction filed a longer mention under ("unified
+   * KEEP" under "KEEP"): the writer is told, as they may be different things
+   */
+  resolved: { mention: string; name: string }[];
   /** existing facts closed by this episode (terminations / contradictions) */
   invalidated: EntityEdge[];
   /**
@@ -47,6 +54,7 @@ export interface EpisodeInput {
   groupId: string;
   content: string;
   source?: EpisodicNode['source'];
+  writer?: EpisodicNode['writer'];
   sourceDescription?: string;
   /** when it happened in the real world (default: now) */
   validAt?: Date;
@@ -57,6 +65,8 @@ export interface EpisodeInput {
    * whatever its content or date.
    */
   idempotencyKey?: string;
+  /** the authoritative record the note summarises (kept on the episode, never sent to the LLM) */
+  sourceRef?: SourceRef;
 }
 
 /** What a manual invalidation should do to a fact. */
@@ -121,12 +131,59 @@ export interface ForgetResult {
   orphaned: EntityNode[];
 }
 
+type PreparedExtraction = { ok: true; value: ExtractionResult } | { ok: false; error: unknown };
+
 /** Which failed episodes retryFailed takes. */
 export interface RetryOptions {
   /** only episodes tried fewer times than this (default: every failed one) */
   maxAttempts?: number;
   /** at most this many, oldest first (default: all) */
   limit?: number;
+  /**
+   * Leave the episodes of a group alone when this says so. Asked again before
+   * each episode: a write may come in for its group while another is retried.
+   */
+  skipGroup?: (groupId: string) => boolean;
+  /**
+   * Background work (the retry sweep): an episode being retried gives way to
+   * anything else that wants its group's lock, a write above all. Its LLM
+   * calls are aborted, it stays failed as it was (the attempt is not
+   * counted), and the group's other episodes are left for a later pass.
+   */
+  background?: boolean;
+}
+
+/** Why a background retry stopped: other work wanted its group (see RetryOptions.background). */
+class CancelledError extends Error {}
+
+/**
+ * Where the processing of an episode is, in the order the stages come:
+ * waiting for the group's lock, the extraction call, embedding the new names
+ * and facts, resolving each fact against the graph (the contradiction judge),
+ * the writes.
+ */
+export type IngestStage = 'waiting_for_group_lock' | 'extracting' | 'embedding' | 'judging' | 'writing';
+
+export interface IngestProgress {
+  stage: IngestStage;
+  /** e.g. "LLM attempt 2, max_tokens=16000" while extracting, "3/7 facts" while judging */
+  detail?: string;
+}
+
+/** How processEpisode runs for a job (see MemoryService.enqueue). */
+export interface ProcessOptions {
+  /**
+   * Cancels the processing: while it waits for the group's lock it gives up
+   * its place at once; once it runs, its LLM request is aborted and it starts
+   * no other call and no write (writes already under way finish: they are
+   * one transaction). Either way it throws the signal's reason and leaves the
+   * episode as it was.
+   */
+  signal?: AbortSignal;
+  /** told each stage as it begins, and each LLM request (in memory only, for display) */
+  onProgress?: (p: IngestProgress) => void;
+  /** what work waiting for the group's lock is told holds it meanwhile (see lockHolder), e.g. "job 1a2b3c4d" */
+  holder?: string;
 }
 
 /** A manual invalidation, reopen or forget that cannot be applied, with why. */
@@ -197,18 +254,154 @@ export class IngestPipeline {
    * wait behind an extraction that is running for the same group
    */
   private readonly saveLocks = new KeyedMutex();
+  /** per group, the background retry holding or waiting for its lock (see RetryOptions.background) */
+  private readonly yielding = new Map<string, AbortController>();
+  /** per group, what holds its lock now (see lockHolder) */
+  private readonly holders = new Map<string, string>();
+  /**
+   * episodes being processed right now (see cancelEpisode): claimed under the
+   * save lock, together with the read the processing starts from
+   */
+  private readonly processing = new Set<string>();
 
   constructor(
     private store: GraphStore,
     private llm: LLMProvider,
     private embedder: Embedder,
+    private replay = false,
   ) {}
+
+  /** HTTP servers can recheck the original credential on recovery and before committing. */
+  authorizeWriter?: (episode: EpisodicNode) => Promise<boolean>;
+
+  async withTransferLocks(from:string,to:string,run:(store:GraphStore)=>Promise<void>) {
+    const [a,b]=[from,to].sort();
+    if(a===b) throw new Error('same project');
+    const inside=async (store:GraphStore)=>{
+      await store.lockTransfer?.();
+      await run(store);
+    };
+    return this.exclusive(a,'project transfer',()=>this.exclusive(b,'project transfer',()=>
+      this.saveLocks.run(a,()=>this.saveLocks.run(b,()=>this.store.transaction
+        ? this.store.transaction(inside) : inside(this.store)))));
+  }
+
+  /** Use the existing temporal withdrawal logic on a private copy before pruning.
+   * Surviving evidence, unrelated manual corrections and UUIDs remain intact.
+   * This path never calls a provider. */
+  async subtract(group: string, data: GroupData, retained: EpisodicNode[]): Promise<GroupData> {
+    if (!retained.length) return { episodes: [], entities: [], facts: [] };
+    const keep = new Set(retained.map(e => e.uuid));
+    const removed = data.episodes.filter(e => !keep.has(e.uuid)).sort((a,b)=> +b.createdAt - +a.createdAt);
+    const gone = new Set(removed.map(e=>e.uuid));
+    const shadow = new MemoryGraphStore();
+    shadow.loadJSON(JSON.stringify(data));
+    const pipeline = new IngestPipeline(shadow, this.llm, this.embedder);
+    for (const note of removed) {
+      if (note.status !== 'forgotten') await pipeline.forgetEpisode(note.uuid, {groupId:group, reason:'removed'});
+    }
+    const closedByRemoved = new Set(data.facts.filter(f=>gone.has(String(f.attributes.closedByEpisode))).map(f=>f.uuid));
+    const facts = (await shadow.getFacts(group)).filter(f =>
+      !f.episodes.length || f.episodes.some(id => keep.has(id)));
+    const liveIds = new Set(facts.map(f=>f.uuid));
+    const linked = new Set<string>();
+    const affected = new Set<string>();
+    for (const f of data.facts) if (f.episodes.some(id=>gone.has(id))) {
+      affected.add(f.sourceNodeUuid);
+      affected.add(f.targetNodeUuid);
+    }
+    for (const f of facts) {
+      f.episodes = f.episodes.filter(id=>keep.has(id));
+      linked.add(f.sourceNodeUuid);
+      linked.add(f.targetNodeUuid);
+      const a = f.attributes;
+      if (closedByRemoved.has(f.uuid)) {
+        delete a.closedBy;
+        delete a.previousReason;
+      }
+      if (gone.has(String(a.closedByEpisode))) {
+        delete a.closedByEpisode;
+        delete a.invalidatedBy;
+        delete a.previousReason;
+        delete a.previousEnd;
+      }
+      for (const field of ['reopenedFrom','reopenedAs']) {
+        if (a[field] && !liveIds.has(String(a[field]))) delete a[field];
+      }
+      // A removed correction can appear in the reason for a superseded revision.
+      for (const field of ['reopenReason','invalidatedBy','closedBy','previousReason']) {
+        if (typeof a[field]==='string' && removed.some(e=>String(a[field]).includes(e.uuid.slice(0,8))))
+          delete a[field];
+      }
+    }
+    const original = new Map(data.entities.map(e=>[e.uuid,e]));
+    const entities = (await shadow.getEntities(group)).filter(n=>{
+      const old = original.get(n.uuid)!.attributes;
+      const created = gone.has(String(old.createdByEpisode));
+      const summarized = gone.has(String(old.summaryByEpisode));
+      if (created) delete n.attributes.createdByEpisode;
+      if (summarized) {
+        // An unversioned previous summary cannot establish independent evidence.
+        n.summary = '';
+        delete n.attributes.summaryByEpisode;
+      }
+      if (created || summarized || affected.has(n.uuid)) delete n.attributes.previousSummary;
+      return linked.has(n.uuid) || !!n.summary.trim() || !(created || summarized || affected.has(n.uuid));
+    });
+    return {episodes:retained,entities,facts};
+  }
+
+  /** Only selected originals enter the target's extraction context. No source
+   * summaries, manual notes or unrelated evidence are sent to the new group. */
+  async mergeSelected(group: string, existing: GroupData, selected: EpisodicNode[]): Promise<GroupData> {
+    const shadow = new MemoryGraphStore();
+    shadow.loadJSON(JSON.stringify(existing));
+    const pipeline = new IngestPipeline(shadow, this.llm, this.embedder);
+    for (const note of [...selected].sort((a,b)=>+a.createdAt- +b.createdAt || a.uuid.localeCompare(b.uuid))) {
+      const moved = {...note,groupId:group};
+      await shadow.addEpisode({...moved, status:'pending',attempts:0});
+      const result = await pipeline.processEpisode(note.uuid);
+      if (result.status !== 'processed') throw new Error('target extraction failed; both projects unchanged');
+      await shadow.addEpisode(moved);
+    }
+    return {episodes:await shadow.getEpisodes(group),entities:await shadow.getEntities(group),facts:await shadow.getFacts(group)};
+  }
+
+  async replaceAfterDeletion(group: string, prepare: (data: GroupData) => Promise<EpisodicNode[]>, verify: () => Promise<void>) {
+    return this.exclusive(group, 'project cleanup', () => this.saveLocks.run(group, async () => {
+      const read = async (store:GraphStore) => ({
+        episodes: await store.getEpisodes(group),
+        entities: await store.getEntities(group),
+        facts: await store.getFacts(group),
+      });
+      const original = await read(this.store);
+      const next = await this.subtract(group, original, await prepare(original));
+      const commit = async (store: GraphStore) => {
+        if (!store.replaceGroup) throw new Error('store does not support cleanup');
+        await store.lockTransfer?.();
+        await prepare(await read(store));
+        await verify();
+        await store.replaceGroup(group,next);
+      };
+      if (this.store.transaction) await this.store.transaction(commit);
+      else await commit(this.store);
+    }));
+  }
 
   /** Save + process, as one serialised step for the group. */
   async addEpisode(input: EpisodeInput, options: IngestOptions = {}): Promise<IngestResult> {
-    return this.locks.run(input.groupId, async () => {
-      const { episode, duplicate } = await this.saveLocks.run(input.groupId, () => this.saveLocked(input, options));
-      return duplicate ? duplicateResult(episode) : this.processLocked(episode);
+    return this.exclusive(input.groupId, 'a synchronous add_memory', async () => {
+      const { episode, duplicate } = await this.saveLocks.run(input.groupId, async () => {
+        const saved = await this.saveLocked(input, options);
+        if (!saved.duplicate) this.processing.add(saved.episode.uuid);
+        return saved;
+      });
+      if (duplicate) return duplicateResult(episode);
+      try {
+        return await this.processLocked(episode);
+      } finally {
+        this.processing.delete(episode.uuid);
+      }
     });
   }
 
@@ -229,16 +422,108 @@ export class IngestPipeline {
    * Process a saved episode (a no-op 'duplicate' when it is already processed,
    * or was forgotten before it was: the result's episode says which).
    */
-  async processEpisode(episodeUuid: string): Promise<IngestResult> {
+  async processEpisode(episodeUuid: string, options: ProcessOptions = {}): Promise<IngestResult> {
+    const { signal, onProgress } = options;
     const saved = await this.store.getEpisode(episodeUuid);
     if (!saved) throw new Error(`episode ${episodeUuid} not found`);
-    return this.locks.run(saved.groupId, async () => {
-      // re-read under the lock: another caller may have processed it meanwhile
-      const episode = (await this.store.getEpisode(episodeUuid)) ?? saved;
+    onProgress?.({ stage: 'waiting_for_group_lock' });
+    const holder = options.holder ?? `the processing of episode ${episodeUuid.slice(0, 8)}`;
+    return this.exclusive(saved.groupId, holder, () => this.processSaved(saved, signal, onProgress), signal);
+  }
+
+  /** Only ever executed while holding the group's lock. */
+  private async processSaved(
+    saved: EpisodicNode,
+    signal?: AbortSignal,
+    onProgress?: ProcessOptions['onProgress'],
+    prepared?: PreparedExtraction,
+  ): Promise<IngestResult> {
+    try {
+      // re-read under the lock: another caller may have processed it meanwhile.
+      // Claimed in the same save-lock turn, so a cancel (cancelEpisode) either
+      // forgets it before this read or finds it claimed, never in between
+      const episode = await this.saveLocks.run(saved.groupId, async () => {
+        this.processing.add(saved.uuid);
+        const current = await this.store.getEpisode(saved.uuid);
+        if (!current || current.groupId !== saved.groupId) throw new Error('episode was removed or moved');
+        return current;
+      });
       return isProcessed(episode) || episode.status === 'forgotten'
         ? duplicateResult(episode)
-        : this.processLocked(episode);
+        : await this.processLocked(episode, signal, onProgress, prepared);
+    } finally {
+      this.processing.delete(saved.uuid);
+    }
+  }
+
+  /**
+   * What holds the group's lock now, as its caller named it (a job, the
+   * background retry of an episode, a correction), for a job waiting on it;
+   * undefined when nothing does.
+   */
+  lockHolder(groupId: string): string | undefined {
+    return this.holders.get(groupId);
+  }
+
+  /**
+   * Run `fn` under the group's lock, ahead of a background retry of the group:
+   * that one is cancelled (see RetryOptions.background), also while it still
+   * waits for the lock, so a write never waits for its LLM calls.
+   */
+  private exclusive<T>(groupId: string, holder: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    this.yielding.get(groupId)?.abort(new CancelledError(`gave way to other work on group ${groupId}`));
+    return this.locked(groupId, holder, fn, signal);
+  }
+
+  /**
+   * Run `fn` under the group's lock, which `holder` then holds (see
+   * lockHolder). `signal` aborted while `fn` still waits for the lock gives
+   * up its place at once with the signal's reason, and `fn` never runs.
+   */
+  private locked<T>(groupId: string, holder: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    let entered = false;
+    const run = this.locks.run(groupId, async () => {
+      signal?.throwIfAborted();
+      entered = true;
+      this.holders.set(groupId, holder);
+      try {
+        return await fn();
+      } finally {
+        this.holders.delete(groupId);
+      }
     });
+    if (!signal) return run;
+    return new Promise<T>((resolve, reject) => {
+      const giveUp = () => {
+        if (!entered) reject(signal.reason);
+      };
+      signal.addEventListener('abort', giveUp, { once: true });
+      run.then(resolve, reject).finally(() => signal.removeEventListener('abort', giveUp));
+    });
+  }
+
+  /**
+   * Retry one failed episode as background work (see RetryOptions.background):
+   * 'cancelled' when something else wanted the group meanwhile.
+   */
+  private async retryInBackground(ep: EpisodicNode): Promise<IngestResult | 'cancelled'> {
+    const ctl = new AbortController();
+    this.yielding.set(ep.groupId, ctl);
+    try {
+      const holder = `the background retry of episode ${ep.uuid.slice(0, 8)}`;
+      return await this.locked(ep.groupId, holder, () => this.processSaved(ep, ctl.signal), ctl.signal);
+    } catch (err) {
+      if (err === ctl.signal.reason) return 'cancelled';
+      throw err;
+    } finally {
+      if (this.yielding.get(ep.groupId) === ctl) this.yielding.delete(ep.groupId);
+    }
+  }
+
+  /** Cancel the background retries in progress (at shutdown: they stay failed, for the next start). */
+  cancelBackground(): void {
+    for (const ctl of this.yielding.values()) ctl.abort(new CancelledError('shutting down'));
   }
 
   /**
@@ -249,24 +534,71 @@ export class IngestPipeline {
    * is the recovery path for an LLM or embedding outage. A failed retry keeps
    * the same record with a fresh error. Every retry counts as an attempt; the
    * background retry passes `maxAttempts` and `limit` to leave the episodes
-   * that keep failing alone and to take a few at a time.
+   * that keep failing alone and to take a few at a time, and `skipGroup` and
+   * `background` to stay out of the way of a user's write.
    */
   async retryFailed(
     groupId?: string,
     options: RetryOptions = {},
   ): Promise<{ retried: number; succeeded: number; stillFailing: number }> {
+    const skip = (ep: EpisodicNode) => options.skipGroup?.(ep.groupId) === true;
     const failed = (await this.store.getEpisodes(groupId))
-      .filter((e) => e.status === 'failed' && (e.attempts ?? 0) < (options.maxAttempts ?? Infinity))
+      .filter((e) => e.status === 'failed' && (e.attempts ?? 0) < (options.maxAttempts ?? Infinity) && !skip(e))
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       .slice(0, options.limit ?? Infinity);
+    let retried = 0;
     let succeeded = 0;
     let stillFailing = 0;
+    // Manual backlogs can opt into bounded lookahead within one group.
+    // Each window sees the same initial context. Resolution, invalidations and
+    // writes still see all preceding commits. Background cancellation stays serial.
+    const width = Number(process.env.MINIZEP_RETRY_EXTRACT_CONCURRENCY ?? 1);
+    if (groupId && !options.background && !options.skipGroup &&
+        Number.isInteger(width) && width >= 2 && width <= 4) {
+      for (let i = 0; i < failed.length; i += width) {
+        const batch = failed.slice(i, i + width);
+        await this.exclusive(groupId, 'retry_failed extraction batch', async () => {
+          const ready = await Promise.all(batch.map(async (ep) => {
+            const current = await this.store.getEpisode(ep.uuid);
+            if (current?.status !== 'failed' || current.groupId !== groupId ||
+                current.attempts !== ep.attempts) return;
+            const run = new EpisodeRun(this.store, this.llm, this.embedder, current);
+            try {
+              if (current.writer && this.authorizeWriter && !(await this.authorizeWriter(current)))
+                throw new Error('original writer no longer authorized');
+              return { current, extraction: { ok: true as const, value: await run.extract() } };
+            } catch (error) {
+              return { current, extraction: { ok: false as const, error } };
+            }
+          }));
+          for (const item of ready) {
+            if (!item) continue;
+            const res = await this.processSaved(item.current, undefined, undefined, item.extraction);
+            if (res.duplicate) continue;
+            retried++;
+            if (res.status === 'failed') stillFailing++;
+            else succeeded++;
+          }
+        });
+      }
+      return { retried, succeeded, stillFailing };
+    }
+    // the groups a retry gave way in: their other episodes wait for a later pass
+    const yielded = new Set<string>();
     for (const ep of failed) {
-      const res = await this.processEpisode(ep.uuid);
+      if (skip(ep) || yielded.has(ep.groupId)) continue;
+      const res = options.background
+        ? await this.retryInBackground(ep)
+        : await this.processEpisode(ep.uuid, { holder: `retry_failed of episode ${ep.uuid.slice(0, 8)}` });
+      if (res === 'cancelled') {
+        yielded.add(ep.groupId);
+        continue;
+      }
+      retried++;
       if (res.status === 'failed') stillFailing++;
       else succeeded++;
     }
-    return { retried: failed.length, succeeded, stillFailing };
+    return { retried, succeeded, stillFailing };
   }
 
   /**
@@ -290,7 +622,7 @@ export class IngestPipeline {
    * what was believed before.
    */
   async invalidateFact(factUuid: string, input: InvalidateFactInput): Promise<EntityEdge> {
-    return this.locks.run(input.groupId, async () => {
+    return this.exclusive(input.groupId, `invalidate_fact of fact ${factUuid.slice(0, 8)}`, async () => {
       const found = await this.store.getFact(factUuid);
       if (!found || found.groupId !== input.groupId) throw new InvalidationError('fact not found', 'not_found');
       if (isRetracted(found)) throw new InvalidationError('fact is already retracted', 'conflict');
@@ -341,7 +673,7 @@ export class IngestPipeline {
    * attributes (closedAt, closedBy).
    */
   async reopenFact(factUuid: string, input: ReopenFactInput): Promise<{ fact: EntityEdge; previous: EntityEdge }> {
-    return this.locks.run(input.groupId, async () => {
+    return this.exclusive(input.groupId, `reopen_fact of fact ${factUuid.slice(0, 8)}`, async () => {
       const found = await this.store.getFact(factUuid);
       if (!found || found.groupId !== input.groupId) throw new InvalidationError('fact not found', 'not_found');
       const reopenedAs = found.attributes?.reopenedAs;
@@ -399,7 +731,7 @@ export class IngestPipeline {
    * then never processed.
    */
   async forgetEpisode(episodeUuid: string, input: ForgetEpisodeInput): Promise<ForgetResult> {
-    return this.locks.run(input.groupId, () =>
+    return this.exclusive(input.groupId, `forget_episode of episode ${episodeUuid.slice(0, 8)}`, () =>
       this.saveLocks.run(input.groupId, async () => {
         const found = await this.store.getEpisode(episodeUuid);
         if (!found || found.groupId !== input.groupId) throw new InvalidationError('episode not found', 'not_found');
@@ -456,7 +788,7 @@ export class IngestPipeline {
             // a value that still holds after this forget, later in the same
             // one-value slot, ends the fact where it begins
             const next = nextValue(f, facts, onlyHere);
-            const end = earliest(before && (!f.validAt || before > f.validAt) ? before : undefined, next);
+            const end = earliest(before && (!f.validAt || before > f.validAt) ? before : undefined, next?.validAt);
             const replaced = isOutdated(f)
               ? // a value that still holds where the outdated fact was recorded to start
                 otherValues(f, facts, onlyHere).some((g) => covers(g, f.validAt!))
@@ -468,7 +800,16 @@ export class IngestPipeline {
               result.stillClosed.push(kept);
               continue;
             }
-            const pair = reopened(kept, why, end, now);
+            // an end its text did not state keeps its reason: the one it had
+            // before the episode, or the value it now runs into
+            const previousReason = f.attributes.previousReason;
+            const endedBy =
+              end && sameInstant(end, before) && typeof previousReason === 'string'
+                ? previousReason
+                : end && next && sameInstant(end, next.validAt)
+                  ? `runs into ${next.uuid.slice(0, 8)}: ${next.fact}`
+                  : undefined;
+            const pair = reopened(kept, why, end, now, endedBy);
             // the closed record keeps the evidence it had
             result.reopened.push({ ...pair, previous: { ...pair.previous, episodes: f.episodes } });
             continue;
@@ -518,6 +859,33 @@ export class IngestPipeline {
     );
   }
 
+  /**
+   * Mark an episode whose processing was cancelled before it wrote anything
+   * (cancel_job) 'forgotten' with `reason`, so it is never processed. Under
+   * the save lock only: it has nothing in the graph to take back, and a
+   * cancel must not wait behind another episode's LLM calls. One already
+   * forgotten is returned as it is; one processed, or being processed right
+   * now (the same text was sent again), is left alone with a conflict.
+   */
+  async cancelEpisode(episodeUuid: string, input: ForgetEpisodeInput): Promise<EpisodicNode> {
+    return this.saveLocks.run(input.groupId, async () => {
+      const found = await this.store.getEpisode(episodeUuid);
+      if (!found || found.groupId !== input.groupId) throw new InvalidationError('episode not found', 'not_found');
+      if (found.status === 'forgotten') return found;
+      const id = found.uuid.slice(0, 8);
+      if (isProcessed(found) || this.processing.has(found.uuid)) {
+        throw new InvalidationError(
+          `episode ${id} was ${isProcessed(found) ? 'processed' : 'taken up'} by another write of the same text; ` +
+            'forget_episode it if it is not wanted',
+          'conflict',
+        );
+      }
+      const episode: EpisodicNode = { ...found, status: 'forgotten', error: input.reason.slice(0, 120) };
+      await this.store.addEpisode(episode);
+      return episode;
+    });
+  }
+
   /** Only ever executed while holding the group's save lock. */
   private async saveLocked(
     input: EpisodeInput,
@@ -543,6 +911,8 @@ export class IngestPipeline {
         if (unfinished.status === 'failed') {
           unfinished.status = 'pending';
           unfinished.error = undefined;
+          // a resend may add the record it comes from
+          if (input.sourceRef) unfinished.sourceRef = input.sourceRef;
           await this.store.addEpisode(unfinished);
         }
         return { episode: unfinished, duplicate: false };
@@ -555,31 +925,58 @@ export class IngestPipeline {
       groupId: input.groupId,
       name: input.name ?? input.content.slice(0, 60),
       source: input.source ?? 'text',
+      ...(input.writer && { writer: input.writer }),
       sourceDescription: input.sourceDescription ?? 'user input',
       content: input.content,
       validAt,
       createdAt: now,
       status: 'pending',
       contentHash: key,
+      ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
     };
     await this.store.addEpisode(episode);
     return { episode, duplicate: false };
   }
 
-  /** Only ever executed while holding the group's lock. */
-  private async processLocked(episode: EpisodicNode): Promise<IngestResult> {
+  /**
+   * Only ever executed while holding the group's lock, on an episode the
+   * caller claimed (see processing). A cancelled run (`signal`: a background
+   * retry giving way, see RetryOptions.background, or a cancelled job) throws
+   * the signal's reason and leaves the episode as it was.
+   */
+  private async processLocked(
+    episode: EpisodicNode,
+    signal?: AbortSignal,
+    onProgress?: ProcessOptions['onProgress'],
+    prepared?: PreparedExtraction,
+  ): Promise<IngestResult> {
+    const attempts = episode.attempts;
     // counted when the attempt starts, stored with its outcome below
-    episode.attempts = (episode.attempts ?? 0) + 1;
+    episode.attempts = (attempts ?? 0) + 1;
     try {
+      signal?.throwIfAborted();
       // the 'processed' mark commits with the graph writes: a retry must never
       // find half an episode already in the graph
-      const outcome = await new EpisodeRun(this.store, this.llm, this.embedder, episode).execute(async (store) => {
+      const verify = async () => {
+        if (episode.writer && this.authorizeWriter && !(await this.authorizeWriter(episode))) {
+          throw new Error('original writer no longer authorized');
+        }
+      };
+      await verify();
+      const run = new EpisodeRun(this.store, this.llm, this.embedder, episode, signal, onProgress, verify, this.replay);
+      if (prepared && !prepared.ok) throw prepared.error;
+      const outcome = await run.execute(async (store) => {
         episode.status = 'processed';
         episode.error = undefined;
         await store.addEpisode(episode);
-      });
+      }, prepared?.value);
       return { episode, status: 'processed', ...outcome };
     } catch (err) {
+      if (signal?.aborted && err === signal.reason) {
+        // nothing was written (the store's copy may be this very object)
+        episode.attempts = attempts;
+        throw err;
+      }
       // failure isolation: keep the raw episode (it is the most valuable thing
       // we hold), mark it failed, and report — retryFailed() picks it up later
       episode.status = 'failed';
@@ -596,6 +993,7 @@ function isProcessed(ep: EpisodicNode): boolean {
 }
 
 function sameEpisode(e: EpisodicNode, key: string, input: EpisodeInput, validAt: Date): boolean {
+  if (e.writer?.source_id !== input.writer?.source_id) return false;
   if (e.contentHash === key) return true;
   // records written before the key carried the day: bare content hash
   return (
@@ -613,6 +1011,7 @@ function emptyResult(episode: EpisodicNode): Omit<IngestResult, 'status'> {
     entities: [],
     facts: [],
     reinforced: [],
+    resolved: [],
     invalidated: [],
     dropped: { entities: 0, facts: 0, invalidations: 0 },
   };
@@ -669,6 +1068,42 @@ const LITERAL_VALUES = [
   /^v?\d+(?:\.\d+)+(?:-[\w.]+)?$/i, // a version ("v1.2.3", "2.0.1-rc1")
 ];
 
+/**
+ * The extraction's mention of a known entity when it is the entity's name
+ * plus a word of its own ("unified KEEP", "KEEP 試驗模型", "KEEP(749)" for
+ * "KEEP"): a qualified name that may be another thing. The name must stand
+ * apart in it (see standsApart), so a longer spelling ("PostgreSQL" for
+ * "Postgres"), a possessive ("KEEP's") or a file path of it
+ * ("eval/mechanism_eval_v1.py") is not flagged, nor is a shorter or
+ * differently spelled mention (an abbreviation, an alias).
+ */
+export function widerMention(mention: string | undefined, name: string): string | undefined {
+  const m = mention?.trim();
+  const n = name.trim().toLowerCase();
+  if (!m || !n || m.length <= n.length) return undefined;
+  const lower = m.toLowerCase();
+  for (let i = lower.indexOf(n); i !== -1; i = lower.indexOf(n, i + 1)) {
+    const end = i + n.length;
+    const rest = (lower.slice(0, i) + lower.slice(end)).replace(/['’]s\b/u, '');
+    if (/[\p{L}\p{N}]/u.test(rest) && standsApart(lower[i - 1], lower[i]) && standsApart(lower[end], lower[end - 1])) {
+      return m;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Does the name end where `c` sits next to `edge`, its own first or last
+ * character: nothing, a space, dash or bracket, or a change between CJK and
+ * other scripts. An apostrophe, dot, slash or letter continues it.
+ */
+function standsApart(c: string | undefined, edge: string | undefined): boolean {
+  return !c || /[\s\p{Pd}\p{Ps}\p{Pe}]/u.test(c) || isCjk(c) !== isCjk(edge);
+}
+
+const isCjk = (c: string | undefined) =>
+  !!c && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(c);
+
 /** Is the name only a literal value, which the extraction prompt says is never an entity? */
 function isLiteralValue(name: string): boolean {
   const s = name.trim();
@@ -714,6 +1149,7 @@ const CLOSURE_ATTRIBUTES = new Set([
   'closedAt',
   'closedByEpisode',
   'previousEnd',
+  'previousReason',
   'outdatedWhenWritten',
 ]);
 
@@ -722,25 +1158,25 @@ const CLOSURE_ATTRIBUTES = new Set([
  * by hand afterwards is no longer the episode's to reopen.
  */
 function withoutEpisodeClosure(attributes: Record<string, unknown> | undefined): Record<string, unknown> {
-  const { closedByEpisode: _episode, previousEnd: _end, ...rest } = attributes ?? {};
+  const { closedByEpisode: _episode, previousEnd: _end, previousReason: _reason, ...rest } = attributes ?? {};
   return rest;
 }
 
 /**
- * Where a later value of f's slot (its source and relation), one that is not
- * retracted and not `gone`, begins: the earliest such start. Only for a slot
- * that holds one value at a time (SINGLE_VALUED, or either fact flagged
- * replacesPrevious): other relations hold several records at once, of the
- * same target too. A value starting at f's own start counts when it was
- * written after f; with f's start unknown, one starting at or after f's end.
+ * The later value of f's slot (its source and relation), one that is not
+ * retracted and not `gone`, that begins first. Only for a slot that holds one
+ * value at a time (SINGLE_VALUED, or either fact flagged replacesPrevious):
+ * other relations hold several records at once, of the same target too. A
+ * value starting at f's own start counts when it was written after f; with
+ * f's start unknown, one starting at or after f's end.
  */
-function nextValue(f: EntityEdge, facts: EntityEdge[], gone: (g: EntityEdge) => boolean): Date | undefined {
-  let next: Date | undefined;
+function nextValue(f: EntityEdge, facts: EntityEdge[], gone: (g: EntityEdge) => boolean): EntityEdge | undefined {
+  let next: EntityEdge | undefined;
   for (const g of otherValues(f, facts, gone)) {
     const after = f.validAt
       ? g.validAt! > f.validAt || (sameInstant(g.validAt, f.validAt) && g.createdAt > f.createdAt)
       : !!f.invalidAt && g.validAt! >= f.invalidAt;
-    if (after) next = earliest(next, g.validAt);
+    if (after && (!next || g.validAt! < next.validAt!)) next = g;
   }
   return next;
 }
@@ -767,13 +1203,14 @@ function otherValues(f: EntityEdge, facts: EntityEdge[], gone: (g: EntityEdge) =
  * The two rows of a reopen (see reopenFact): the closed row retracted (an
  * existing retraction is kept) and a copy created now with the same
  * endpoints, relation, text, start, evidence and embedding, open or ending at
- * `invalidAt`.
+ * `invalidAt` (for `endedBy`, when given).
  */
 function reopened(
   found: EntityEdge,
   why: string,
   invalidAt: Date | undefined,
   now: Date,
+  endedBy?: string,
 ): { fact: EntityEdge; previous: EntityEdge } {
   const reason = why.slice(0, 120);
   const retracted = isRetracted(found);
@@ -786,7 +1223,12 @@ function reopened(
     invalidAt,
     createdAt: now,
     expiredAt: undefined,
-    attributes: { ...kept, reopenedFrom: found.uuid, reopenReason: reason },
+    attributes: {
+      ...kept,
+      reopenedFrom: found.uuid,
+      reopenReason: reason,
+      ...(invalidAt && endedBy ? { invalidatedBy: endedBy.slice(0, 120) } : {}),
+    },
   };
   const previous: EntityEdge = {
     ...found,
@@ -861,7 +1303,13 @@ interface FactPlan {
  * every LLM and embedding call has succeeded.
  */
 class EpisodeRun {
-  private readonly now = new Date();
+  private readonly now: Date;
+  // Keep projected deep links stable when a view is rebuilt after a cache miss.
+  private projectedId(kind: string, ...parts: string[]) {
+    if (!this.replay) return uuid();
+    const h = createHash('sha256').update(JSON.stringify([kind, this.episode.uuid, ...parts])).digest('hex');
+    return [h.slice(0,8), h.slice(8,12), '8'+h.slice(13,16), 'a'+h.slice(17,20), h.slice(20,32)].join('-');
+  }
   private readonly groupId: string;
   /** working copies by lower-case name (store-loaded ones are cloned) */
   private byName = new Map<string, EntityNode>();
@@ -874,6 +1322,8 @@ class EpisodeRun {
   private created = new Set<EntityEdge>();
   private dirtyFacts = new Set<EntityEdge>();
   private reinforced: EntityEdge[] = [];
+  /** known entities reused for a longer mention that contains their name (see widerMention) */
+  private resolvedFrom = new Map<EntityNode, string>();
   private invalidated: EntityEdge[] = [];
   private dropped = { entities: 0, facts: 0, invalidations: 0 };
   private vectors = new Map<string, number[]>();
@@ -887,20 +1337,51 @@ class EpisodeRun {
    * as a known date.
    */
   private readonly datedWhenWritten: boolean;
+  /** names the episode in the LLM provider's log lines, cancels its calls and counts its requests */
+  private readonly callContext: LLMCallContext;
+  /** the stage reported last, and the LLM requests sent in it */
+  private stage?: IngestProgress & { requests: number };
 
   constructor(
     private store: GraphStore,
     private llm: LLMProvider,
     private embedder: Embedder,
     private episode: EpisodicNode,
+    /** cancels the run until its writes begin (see IngestPipeline.processLocked) */
+    private signal?: AbortSignal,
+    private onProgress?: ProcessOptions['onProgress'],
+    private verify?: () => Promise<void>,
+    private replay = false,
   ) {
+    this.now = replay ? episode.createdAt : new Date();
     this.groupId = episode.groupId;
+    this.callContext = {
+      episodeId: episode.uuid,
+      groupId: episode.groupId,
+      ...(signal ? { signal } : {}),
+      ...(onProgress ? { onRequest: (maxTokens: number) => this.requested(maxTokens) } : {}),
+    };
     this.datedWhenWritten = Math.abs(episode.validAt.getTime() - episode.createdAt.getTime()) < DAY_MS;
   }
 
+  private report(stage: IngestProgress['stage'], detail?: string): void {
+    this.stage = { stage, detail, requests: 0 };
+    this.onProgress?.({ stage, detail });
+  }
+
+  /** An LLM request of the current stage goes out (retries included): which one, with what budget. */
+  private requested(maxTokens: number): void {
+    const at = this.stage;
+    if (!at) return;
+    const llm = `LLM attempt ${++at.requests}, max_tokens=${maxTokens}`;
+    this.onProgress?.({ stage: at.stage, detail: at.detail ? `${at.detail}, ${llm}` : llm });
+  }
+
   /** `finish` runs in the same transaction as the graph writes (when the store has one). */
-  async execute(finish?: (store: GraphStore) => Promise<void>): Promise<Omit<IngestResult, 'episode' | 'status'>> {
-    const extraction = await this.extract();
+  async execute(finish?: (store: GraphStore) => Promise<void>, prepared?: ExtractionResult): Promise<Omit<IngestResult, 'episode' | 'status'>> {
+    this.report('extracting');
+    const extraction = prepared ?? await this.extract();
+    this.signal?.throwIfAborted();
 
     const names = (rows: { sourceName: string; targetName: string }[]) =>
       new Set(rows.flatMap((f) => [f.sourceName, f.targetName]).map((n) => (n ?? '').trim().toLowerCase()));
@@ -919,6 +1400,25 @@ class EpisodeRun {
 
     // every vector before any write: an embedding outage must not leave half
     // an episode in the graph
+    this.report('embedding');
+    // Keep each episode isolated. Include only new names and planned facts,
+    // deduplicated against earlier context lookups and each other.
+    const pending = new Set<string>();
+    for (const node of this.dirtyEntities) if (!node.nameEmbedding?.length) pending.add(node.name);
+    for (const plan of plans) pending.add(plan.text);
+    const texts = [...pending].filter(text => !this.vectors.has(text));
+    if (texts.length && this.embedder.embedBatch) {
+      const vectors = await this.embedder.embedBatch(texts, this.signal);
+      this.signal?.throwIfAborted();
+      if (vectors.length !== texts.length) throw new Error('incomplete embedding batch');
+      const dims = this.store.embeddingDims ?? vectors[0]?.length;
+      for (const [i, text] of texts.entries()) {
+        const v = vectors[i];
+        if (!v?.length || v.length !== dims || !v.every(Number.isFinite))
+          throw new Error('invalid vector or embedding dimension mismatch in batch');
+        this.vectors.set(text, v);
+      }
+    }
     for (const node of this.dirtyEntities) {
       if (!node.nameEmbedding?.length) node.nameEmbedding = await this.vector(node.name);
     }
@@ -929,10 +1429,19 @@ class EpisodeRun {
     // written empties that note first (see applyInvalidation), so none of this
     // episode's facts runs into it; the others are applied after them
     for (const inv of extraction.invalidations ?? []) await this.applyInvalidation(inv, true);
-    for (const plan of this.collapseRepeats(plans)) await this.resolveFact(plan);
+    const resolving = this.collapseRepeats(plans);
+    for (const [i, plan] of resolving.entries()) {
+      this.report('judging', `${i + 1}/${resolving.length} facts`);
+      await this.resolveFact(plan);
+    }
     for (const inv of extraction.invalidations ?? []) await this.applyInvalidation(inv);
 
     await this.repairStaleVectors();
+    // the last point to give way: the writes below are not cut short
+    this.signal?.throwIfAborted();
+    await this.verify?.();
+    this.signal?.throwIfAborted();
+    this.report('writing');
     const commit = async (store: GraphStore) => {
       await this.write(store);
       await finish?.(store);
@@ -943,6 +1452,9 @@ class EpisodeRun {
       entities: this.touched,
       facts: [...this.created],
       reinforced: this.reinforced,
+      resolved: [...this.resolvedFrom]
+        .filter(([node]) => this.touched.includes(node))
+        .map(([node, mention]) => ({ mention, name: node.name })),
       invalidated: this.invalidated,
       dropped: this.dropped,
     };
@@ -950,7 +1462,7 @@ class EpisodeRun {
 
   /* ---------------- extraction ---------------- */
 
-  private async extract(): Promise<ExtractionResult> {
+  async extract(): Promise<ExtractionResult> {
     const content = this.episode.content;
     const lower = content.toLowerCase();
     const all = await this.store.getEntities(this.groupId);
@@ -969,11 +1481,13 @@ class EpisodeRun {
 
     const known: KnownEntity[] = relevant.map((e) => ({ name: e.name, summary: e.summary }));
     const knownFacts = await this.knownFacts(relevant.slice(0, MAX_FACT_ENTITIES), all);
+    // a run cancelled meanwhile starts no LLM call
+    this.signal?.throwIfAborted();
     return this.llm.extract(
       content,
       known.map((e) => e.name),
       knownFacts,
-      { referenceTime: this.episode.validAt, knownEntities: known },
+      { referenceTime: this.episode.validAt, knownEntities: known, context: this.callContext },
     );
   }
 
@@ -1038,6 +1552,10 @@ class EpisodeRun {
     // the LLM sometimes echoes every known entity it was shown: one this text
     // neither mentions nor relates is not updated (its summary would drift)
     if (node && !related.has(name.toLowerCase()) && !mentions(this.episode.content, name)) return;
+    // a known name chosen for a longer mention may be a different, qualified
+    // thing ("unified KEEP" is not "KEEP"): kept, and flagged to the writer
+    const wider = node && !this.newEntities.has(node.uuid) ? widerMention(cand.mention, node.name) : undefined;
+    if (node && wider) this.resolvedFrom.set(node, wider);
     if (node) {
       // merge: keep node, extend labels, and only replace the summary with a
       // real one (an empty candidate summary must never erase what we know)
@@ -1061,7 +1579,7 @@ class EpisodeRun {
       if (!summary && labels.length === 0 && !factEndpoints.has(name.toLowerCase())) return;
       node = {
         type: 'entity',
-        uuid: uuid(),
+        uuid: this.projectedId('entity', name),
         groupId: this.groupId,
         name,
         labels: [...labels],
@@ -1202,12 +1720,11 @@ class EpisodeRun {
     const covering = records.find((f) => isSame(f) && holds(f));
     if (covering) return this.reinforce(covering, invalidAt, text);
 
-    // the nearest later record of this relationship
-    const later = validAt
-      ? records
-          .filter((f) => f.validAt && f.validAt > validAt)
-          .sort((a, b) => a.validAt!.getTime() - b.validAt!.getTime())[0]
-      : undefined;
+    // the later records of this relationship, nearest first
+    const laterRecords = validAt
+      ? records.filter((f) => f.validAt && f.validAt > validAt).sort((a, b) => a.validAt!.getTime() - b.validAt!.getTime())
+      : [];
+    const later = laterRecords[0];
     if (later && validAt && isSame(later) && !(invalidAt && invalidAt < later.validAt!)) {
       // evidence that `later` really began at its validAt: something in the
       // same slot ended in between (a transition)
@@ -1223,8 +1740,33 @@ class EpisodeRun {
       }
     }
 
-    // a new edge; an earlier stint must not overlap the later record
-    let end = earliest(invalidAt, later?.validAt);
+    // a new edge. It ends where the text says, or earlier where another record
+    // says it cannot go on: an end the text did not state carries its reason
+    // (invalidatedBy, which reopen_fact keeps as closedBy)
+    let end = invalidAt;
+    let endedBy: string | undefined;
+    const capAt = (at: Date | undefined, f: EntityEdge, how: string) => {
+      if (!at || (end && end <= at)) return;
+      end = at;
+      endedBy = `${how} ${f.uuid.slice(0, 8)}: ${f.fact}`.slice(0, 120);
+    };
+    // an earlier stint must not overlap a later record of the same statement
+    // (one not merged above: a transition lies between them), nor one in a slot
+    // that holds one value at a time (the rule of otherValues: either record
+    // may say so, also one behind a nearer record that does not). Other
+    // relations hold several records of the same target at once (a result
+    // dated only by its day sorts before that day's other records on the same
+    // dataset): the judge tells how a later record bounds this one (below)
+    for (const f of laterRecords) {
+      if (
+        isSame(f) ||
+        plan.cand.replacesPrevious === true ||
+        SINGLE_VALUED.has(relation) ||
+        f.attributes?.replacesPrevious === true
+      ) {
+        capAt(f.validAt, f, 'runs into');
+      }
+    }
 
     // records of this relationship over t that say something else ("Bob is a
     // senior developer at Initech" vs "Bob works at Initech"). They are
@@ -1241,7 +1783,8 @@ class EpisodeRun {
     //    one where such a fact began after this statement's start (a document
     //    added late). Most relations hold several values at once (evaluated on
     //    several datasets, uses several tools). A statement with an unknown
-    //    start cannot end anything.
+    //    start cannot end anything. The later records of this relationship are
+    //    shown also when they have ended: they bound this one (below).
     let ended: EntityEdge[] = [];
     // the records shown to the judge, and the ones it said this statement only
     // restates (undefined when it was not asked or did not tell them apart)
@@ -1257,13 +1800,15 @@ class EpisodeRun {
           !this.created.has(f) &&
           !isRetracted(f) &&
           !(records.includes(f) && isSame(f)) &&
-          (isLive(f, this.now) || covers(f, validAt)) &&
+          (isLive(f, this.now) || covers(f, validAt) || laterRecords.includes(f)) &&
           (connects(f, src, tgt) || (sameSlot(f) && f.targetNodeUuid !== tgt.uuid && exclusive(f))),
       );
       if (shown.length > 0) {
+        this.signal?.throwIfAborted();
         const answer: unknown = await this.llm.detectContradiction(
           { sourceName: src.name, targetName: tgt.name, fact: text, relation, validAt, replacesPrevious: flagged },
           shown.map((f) => ({ fact: f.fact, validAt: f.validAt, invalidAt: f.invalidAt })),
+          this.callContext,
         );
         ({ ended, same: restates } = readVerdict(answer, shown));
       }
@@ -1280,7 +1825,18 @@ class EpisodeRun {
     const alongside = restates ? kept.filter((f) => shown.includes(f) && !restates.includes(f)) : [];
     const same = kept.find((f) => !alongside.includes(f));
     if (same) return this.reinforce(same, invalidAt, text);
-    for (const f of alongside) end = earliest(end, f.invalidAt);
+    for (const f of alongside) capAt(f.invalidAt, f, 'ends with');
+    // a later record of this relationship that the judge saw and did not end:
+    // one it says this statement restates is that relationship going on, so
+    // this is its earlier stint. Any other holds alongside, within its known
+    // end, also when the judge did not tell restatements apart: that neither
+    // cuts off a record the judge did not call the same (a result on the same
+    // dataset) nor brings back a relation known to be over
+    for (const f of laterRecords) {
+      if (!shown.includes(f) || ended.includes(f)) continue;
+      if (restates?.includes(f)) capAt(f.validAt, f, 'runs into');
+      else capAt(f.invalidAt, f, 'ends with');
+    }
 
     // (`ended` is only filled when validAt is known)
     for (const old of ended) {
@@ -1290,20 +1846,20 @@ class EpisodeRun {
         // too: a value that conflicts with it may come from a document added
         // late as well as from a correction learned late, and only a text that
         // dates the end of the note's value tells them apart (see applyInvalidation)
-        end = earliest(end, old.validAt);
+        capAt(old.validAt, old, 'runs into');
         continue;
       }
       const at = this.endFor(old, validAt!);
       if (!at) continue;
       // the new fact takes over from the old one, so it cannot outlive the
       // old one's known end either
-      end = earliest(end, old.invalidAt);
+      capAt(old.invalidAt, old, 'ends with');
       this.close(old, at, `superseded by: ${text}`);
     }
 
     const edge: EntityEdge = {
       type: 'fact',
-      uuid: uuid(),
+      uuid: this.projectedId('fact', src.uuid, tgt.uuid, relation, text, String(this.created.size)),
       groupId: this.groupId,
       sourceNodeUuid: src.uuid,
       targetNodeUuid: tgt.uuid,
@@ -1315,13 +1871,25 @@ class EpisodeRun {
       invalidAt: end,
       createdAt: this.now,
       attributes: withStart(
-        // kept so that an older value added later still ends where this one began
-        plan.cand.replacesPrevious === true ? { replacesPrevious: true } : {},
+        {
+          // kept so that an older value added later still ends where this one began
+          ...(plan.cand.replacesPrevious === true ? { replacesPrevious: true } : {}),
+          ...(endedBy ? { invalidatedBy: endedBy } : {}),
+          ...this.resolvedEndpoints(src, tgt),
+        },
         startFromEpisode,
       ),
     };
     this.work.set(edge.uuid, edge);
     this.created.add(edge);
+  }
+
+  /** attributes.resolvedFrom of a new fact with an endpoint filed from a longer mention (see widerMention) */
+  private resolvedEndpoints(src: EntityNode, tgt: EntityNode): { resolvedFrom?: { source?: string; target?: string } } {
+    const source = this.resolvedFrom.get(src);
+    const target = this.resolvedFrom.get(tgt);
+    if (!source && !target) return {};
+    return { resolvedFrom: { ...(source ? { source } : {}), ...(target ? { target } : {}) } };
   }
 
   /** Record this episode as evidence; an end stated by the text closes an open edge. */
@@ -1362,16 +1930,25 @@ class EpisodeRun {
    * episode simply carries its end; an existing one is also expired now.
    */
   private close(f: EntityEdge, at: Date, reason: string): void {
-    // the end the fact had before this episode, for forgetEpisode to restore
-    const before = this.invalidated.includes(f) ? f.attributes.previousEnd : f.invalidAt?.toISOString();
+    // the end the fact had before this episode, and why (a cap's "runs into",
+    // see resolveFact), for forgetEpisode to restore
+    const again = this.invalidated.includes(f);
+    const before = again ? f.attributes.previousEnd : f.invalidAt?.toISOString();
+    const why = again ? f.attributes.previousReason : f.invalidAt ? f.attributes.invalidatedBy : undefined;
     f.invalidAt = at;
-    if (this.created.has(f)) return;
+    if (this.created.has(f)) {
+      // the text states this end: a cap's reason (see resolveFact) no longer applies
+      const { invalidatedBy: _cap, ...rest } = f.attributes;
+      f.attributes = rest;
+      return;
+    }
     f.expiredAt = this.now;
     f.attributes = {
       ...withoutEpisodeClosure(f.attributes),
       invalidatedBy: reason.slice(0, 120),
       closedByEpisode: this.episode.uuid,
       ...(before ? { previousEnd: before } : {}),
+      ...(typeof why === 'string' ? { previousReason: why } : {}),
     };
     this.dirtyFacts.add(f);
     if (!this.invalidated.includes(f)) this.invalidated.push(f);
