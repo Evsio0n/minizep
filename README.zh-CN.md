@@ -1,6 +1,6 @@
 # minizep
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [非商业许可](#许可证)
 
 为 Claude Code、Codex 等 MCP 客户端提供可追溯的项目记忆。每条事实记录生效时间和系统获知时间。可以查找当前状态，也能还原过去某一天的项目决策。
 
@@ -389,4 +389,8 @@ docker run --rm -p 127.0.0.1:8787:8787 \
 
 ## 许可证
 
-参见 [英文说明](README.md#license)。
+minizep 公开源代码，采用 [PolyForm Noncommercial License 1.0.0](LICENSE)。你可以在许可范围内使用、修改和再分发代码。分发时请附上许可全文或其网址，并保留规定的声明。
+
+**超出许可范围的商用须另行取得授权**，例如提供收费托管服务、集成到商业产品，或用于企业内部商业运营。许可对教育机构、公共研究机构等组织有[明确规定](LICENSE#noncommercial-organizations)，具体以许可原文为准。
+
+商业授权请[提交联系请求](https://github.com/Evsio0n/minizep/issues/new?title=Commercial%20licensing%20inquiry)，再与维护者私下沟通。请勿在公开 Issue 中填写商业机密。

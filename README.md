@@ -1,6 +1,6 @@
 # minizep
 
-[简体中文](README.zh-CN.md) · [API](docs/API.md) · [Access control](docs/ACCESS.md) · [Deployment](docs/DEPLOY.md)
+[Noncommercial license](#license) · [简体中文](README.zh-CN.md) · [API](docs/API.md) · [Access control](docs/ACCESS.md) · [Deployment](docs/DEPLOY.md)
 
 **Project memory for AI agents, with a history you can query.** Connect Claude Code, Codex or another MCP client to the same graph. Each fact links back to the notes that support it.
 
@@ -85,4 +85,8 @@ minizep is an independent TypeScript project inspired by [Graphiti](https://gith
 
 ## License
 
-No open-source license has been granted yet.
+minizep is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, modify and redistribute it for purposes permitted by the license. When distributing copies, include the license text or its URL and preserve any required notices.
+
+**Commercial use outside the license's permitted purposes requires a separate license.** This includes running a paid hosted service, embedding minizep in a commercial product or using it for internal business operations. See [Noncommercial Organizations](LICENSE#noncommercial-organizations) for the organizations expressly covered by the license.
+
+To discuss commercial licensing, [request a private contact from the maintainer](https://github.com/Evsio0n/minizep/issues/new?title=Commercial%20licensing%20inquiry). Keep confidential business details out of the public issue.

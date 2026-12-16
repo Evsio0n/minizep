@@ -13,6 +13,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
+COPY LICENSE ./LICENSE
 # the web UI page (enable login at /ui with MINIZEP_UI=1)
 COPY ui ./ui
 # the usage guide the memory_guide tool and GET /v1/guide serve

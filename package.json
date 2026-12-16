@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Temporal knowledge-graph memory for AI agents: episodes, entities and facts with validity windows, hybrid retrieval (full-text + pgvector), exposed over MCP (stdio and HTTP).",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "repository": { "type": "git", "url": "git+https://github.com/Evsio0n/minizep.git" },
   "bugs": { "url": "https://github.com/Evsio0n/minizep/issues" },
