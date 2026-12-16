@@ -8,6 +8,12 @@ export interface ExtractedEntity {
   name: string;
   labels: string[];
   summary: string;
+  /**
+   * The text's own words for the entity, when `name` (a known entity's name)
+   * differs from them. Optional: the pipeline uses it only to flag a known
+   * name reused for a longer, qualified mention ("unified KEEP" -> "KEEP").
+   */
+  mention?: string;
 }
 
 export interface ExtractedFact {
@@ -77,6 +83,26 @@ export interface ExtractOptions {
    * summaries, so the LLM can return an updated summary that keeps them.
    */
   knownEntities?: KnownEntity[];
+  /** the episode the call is for, for the provider's log, and what cancels it */
+  context?: LLMCallContext;
+}
+
+/** The episode and group an LLM call works for (to label log lines), what cancels it, and who watches it. */
+export interface LLMCallContext {
+  episodeId?: string;
+  groupId?: string;
+  /**
+   * Aborted when the call is no longer wanted (a background retry giving way
+   * to a write, a cancelled job): a provider stops its request and throws the
+   * signal's reason.
+   */
+  signal?: AbortSignal;
+  /**
+   * Told before each request a provider sends for the call (retries, raised
+   * budgets and a repair round included), with its max_tokens, so a job's
+   * status can say which attempt it is on.
+   */
+  onRequest?: (maxTokens: number) => void;
 }
 
 export interface ExtractionResult {
@@ -138,10 +164,20 @@ export interface LLMProvider {
   detectContradiction(
     candidate: ContradictionCandidate,
     existing: ContradictionExisting[],
+    context?: LLMCallContext,
   ): Promise<number[] | ContradictionVerdict>;
 }
 
+export interface EmbeddingStatus {
+  state: 'unknown' | 'ok' | 'degraded' | 'stale';
+  dimensions?: number;
+}
+
 export interface Embedder {
+  /** Passive dependency signal. Reading it must never trigger an inference. */
+  status?(): EmbeddingStatus;
+  /** One vector per input in input order, or reject the entire batch. */
+  embedBatch?(texts: string[], signal?: AbortSignal): Promise<number[][]>;
   embed(text: string): Promise<number[]>;
   /** vector length, when the embedder knows it up front */
   readonly dims?: number;

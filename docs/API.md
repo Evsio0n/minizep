@@ -57,9 +57,9 @@ every request needs a token.
 Every operation works inside exactly one memory group, chosen by the optional `group_id`
 parameter (in the JSON body for `POST`, in the query string for `GET`):
 
-1. absent or empty: the token's default group (an env token's first group; a user's token: its
-   own default group, else its user's); when the caller cannot read it, **403**
-   `{"error":"no default group: pass group_id"}`;
+1. absent or empty: the group the connection is bound to (below), else the token's default group
+   (an env token's first group; a user's token: its own default group, else its user's); when the
+   caller cannot read it, **403** `{"error":"no default group: pass group_id"}`;
 2. a group the caller may read: that group;
 3. anything else: **403** `{"error":"group not permitted for this token"}` (an MCP tool returns
    the same message as a tool error, `isError: true`). Nothing is read or written.
@@ -73,6 +73,17 @@ Names match exactly (case and whitespace included); a user's grant may also cove
 starting with a prefix (`bob/*`). Records are addressed inside the resolved
 group: an episode, fact or job id that belongs to another group answers **404**, exactly like an
 id that does not exist, so a token cannot probe other tenants.
+
+A connection can be bound to one group, e.g. the project an agent works on: `/mcp?group=<g>`, or
+the header `X-Minizep-Group: <g>` on `/mcp` and `/v1` (the query wins when both are given). That
+group becomes the default of the request; an MCP session keeps the one of its `initialize` (its
+instructions name it) for every later request, with or without the query or header, and refuses
+one naming another group with **400** `this session is bound to group "<g>": start a new session
+…`. `group_id` still names any other group the caller may use. A name the caller cannot read
+(or empty, over 256 characters, or with `*`) is refused at once with **403**
+`group "<g>" not permitted for this token` (on `/mcp` as a JSON-RPC error body, so at
+`initialize`), never ignored. See [ACCESS.md](ACCESS.md#binding-a-connection-to-a-group) for
+client configs.
 
 The stdio server (`minizep-mcp`) serves one local user and accepts any `group_id`
 (default: `MINIZEP_GROUP`, else `default`).
@@ -98,12 +109,12 @@ Every error is `{"error": "<message>"}`:
 
 | Status | Meaning |
 |--------|---------|
-| 400 | invalid JSON, body not an object, a missing/invalid field, bad timestamp, id prefix too short or ambiguous |
+| 400 | invalid JSON, body not an object, a missing/invalid field, bad timestamp, id prefix too short or ambiguous; an MCP request binding another group than its session; a new token that would reach none of its user's groups, or whose `default_group` it cannot read; a workspace default group over 254 characters ([ACCESS.md](ACCESS.md)) |
 | 401 | missing bearer token; (UI) `login required` |
-| 403 | invalid token; group not permitted for this token; no default group; read-only access to the group; not an owner of the group or not an admin ([ACCESS.md](ACCESS.md)) |
+| 403 | invalid token; group not permitted for this token (also a bound group, `?group=` or `X-Minizep-Group`); no default group; read-only access to the group; not an owner of the group or not an admin ([ACCESS.md](ACCESS.md)) |
 | 404 | unknown route, or no such record in the resolved group |
 | 405 | route exists with another method (`Allow` header lists it) |
-| 409 | the request conflicts with the record's current state (fact already ended, already retracted, end before start, nothing to reopen; episode already forgotten; user name taken) |
+| 409 | the request conflicts with the record's current state (fact already ended, already retracted, end before start, nothing to reopen; episode already forgotten; user name taken; a new user's workspace group already has members) |
 | 413 | request body larger than 1 MB |
 | 429 | (UI) too many failed logins from this address |
 | 500 | unexpected server error (`{"error":"internal error"}`, details in the server log) |
@@ -141,6 +152,14 @@ search results, `null` elsewhere. `source_uuid`/`target_uuid` are the endpoint e
 [GET /v1/entities/:id](#get-v1entitiesid)); `reason` is why the fact was ended or retracted, when
 that is known (the invalidation reason, or the extractor's), else `null`.
 
+A fact row whose supporting episodes named their authoritative record also has `sources`, one per
+such episode, oldest first (absent when none did; the graph endpoints leave it out):
+
+```json
+"sources": [ { "episode": "6eeafffa-…", "name": "Alice works at Acme.",
+               "source_ref": { "path": "hr/alice.md", "commit": "0123456789abcdef", "job_id": "866" } } ]
+```
+
 **Entity**: `{uuid, name, labels, summary, created_at}`.
 
 **Fact states.** The graph endpoints below also give each fact its state at one (`at`,
@@ -157,10 +176,12 @@ plus `ends_at` (`invalid_at` as it was known at `as_of`: `null` when that end wa
 later) and `revised_later` (`expired_at > as_of`: a later correction exists).
 
 **Episode**: `{uuid, group_id, name, source, source_description, content, valid_at, created_at,
-status, error, attempts}`. `status` is `pending` (saved, not processed yet), `processed`, `failed`
-(with `error`) or `forgotten` (see [forget](#post-v1episodesidforget); `error` holds the reason).
+status, error, attempts, source_ref}`. `status` is `pending` (saved, not processed yet), `processed`, `failed`
+(with `error`) or `forgotten` (see [forget](#post-v1episodesidforget) and
+[cancel](#post-v1memoriesjobsidcancel); `error` holds the reason).
 Records written before statuses were stored report `processed`. `attempts` counts the times
-processing was started, automatic and manual retries included.
+processing was started, automatic and manual retries included. `source_ref` is the record the
+note summarises, as given to [POST /v1/memories](#post-v1memories), else `null`.
 
 ---
 
@@ -179,7 +200,8 @@ Ingest text: extract entities and facts, and close relationships the text says h
 | `valid_at`        | string  | when it happened (default now); also the reference for relative dates ("yesterday"). Left out or within a day of the call, it only dates when the note was written: see below |
 | `source`          | string  | `text` (default), `json` or `markdown` |
 | `name`            | string  | short label (default: start of the content) |
-| `idempotency_key` | string  | 1-200 chars; a resend with the same key in the same group is a duplicate, whatever its content. Without it, the key is the normalised content plus the UTC day of `valid_at` |
+| `idempotency_key` | string  | 1-200 chars; a resend with the same key in the same group and writing source is a duplicate, whatever its content. Without it, the key is the normalised content plus the UTC day of `valid_at` |
+| `source_ref`      | object  | the authoritative record the text summarises: `{path?, commit?, job_id?, url?, sha256?}`, strings (path ≤ 500, commit ≤ 100, job_id ≤ 100, url ≤ 2000, sha256 ≤ 128 chars) of one line each (no line breaks or control characters), at least one, no other keys. Kept on the episode and shown on its facts (`sources`, `src` in tool results); never sent to the extraction LLM. A resend of a failed episode may add or replace it |
 | `async`           | boolean | store and queue instead of waiting (see below) |
 
 ```bash
@@ -201,6 +223,7 @@ curl -s -X POST http://127.0.0.1:8787/v1/memories \
   "facts": [ { "uuid": "160f2ea7-…", "relation": "WORKS_AT", "source": "Alice", "target": "Acme", "…": "…" } ],
   "reinforced": [],
   "invalidated": [],
+  "resolved": [],
   "dropped": { "entities": 0, "facts": 0, "invalidations": 0 }
 }
 ```
@@ -225,13 +248,20 @@ curl -s -X POST http://127.0.0.1:8787/v1/memories \
   that could not be resolved: non-zero means the text said more than the graph recorded. `entities`
   are names that are only a literal value (an IP address, a number, a URL, a version) with no fact
   on them: the extraction noise that is kept out of the graph.
+- `resolved`: `{mention, entity}` for each existing entity the extraction filed a qualified mention
+  under: its name plus a word of its own (`"unified KEEP"`, `"KEEP 試驗模型"`, `"KEEP(749)"` under
+  `"KEEP"`, but not `"PostgreSQL"` under `"Postgres"` or `"KEEP's"`), often another thing. The new
+  facts on it carry `attributes.resolvedFrom` (`{source?, target?}`: the mention), and the tool
+  result says `note: "unified KEEP" was filed under the existing entity "KEEP"; if they differ,
+  correct it` (forget the episode, then write it again with a distinct name, e.g. with the job id).
+  Only an extractor that reports mentions fills it.
 
 Other outcomes:
 
 | Status | `status`    | Meaning |
 |--------|-------------|---------|
 | 200    | `duplicate` | this episode was already processed in this group; nothing changed |
-| 202    | `queued`    | `async: true`: the episode is **stored as pending before** this answer; poll `job_id` |
+| 202    | `queued`    | `async: true`: the episode is **stored as pending before** this answer; poll `job_id` (typically 1-2 minutes with a reasoning model), or [cancel](#post-v1memoriesjobsidcancel) it |
 | 502    | `failed`    | extraction failed; the episode is kept with status `failed` and [retried](#durability-and-shutdown) |
 
 ```json
@@ -241,7 +271,7 @@ Other outcomes:
   "episode_uuid": "b89af07b-51bd-40dc-b4a3-2a6e5e3f06ce",
   "job_id": null,
   "error": "extraction failed: LLM HTTP 500: upstream error (episode stored for retry)",
-  "entities": [], "facts": [], "reinforced": [], "invalidated": [],
+  "entities": [], "facts": [], "reinforced": [], "invalidated": [], "resolved": [],
   "dropped": { "entities": 0, "facts": 0, "invalidations": 0 }
 }
 ```
@@ -256,22 +286,68 @@ Status of an async ingestion (`id`: full job id, or a prefix of at least 8 chara
 ```json
 {
   "id": "504315e4-c667-4fe4-82bf-ca2de4e022c8",
-  "status": "succeeded",
+  "status": "running",
+  "stage": "extracting",
+  "stage_detail": "LLM attempt 2, max_tokens=16000",
   "label": "add_memory:teamA",
   "group_id": "teamA",
   "episode_uuid": "f5c9d7f3-2c4a-453b-ad2b-8d17cf7464b3",
   "created_at": "2026-09-25T06:14:54.427Z",
   "started_at": "2026-09-25T06:14:54.427Z",
-  "finished_at": "2026-09-25T06:14:54.433Z",
+  "finished_at": null,
+  "elapsed_ms": 47210,
   "error": null,
-  "result": { "status": "processed", "…": "same shape as POST /v1/memories" }
+  "result": null
 }
 ```
 
-`status` is `queued`, `running`, `succeeded` or `failed`. A failed extraction fails the job, with
-`error` like `extraction failed: … (episode stored for retry)`; the episode can then be retried.
-Jobs live in memory (up to 200, unfinished ones are never dropped); the episode itself is durable. A job of
-another group is 404.
+`status` is `queued`, `running`, `succeeded`, `failed` or `cancelled`. A failed extraction fails the
+job, with `error` like `extraction failed: … (episode stored for retry)`; the episode can then be
+retried. A succeeded job's `result` has the same shape as `POST /v1/memories`.
+
+A write typically takes 1-2 minutes with a reasoning model; `stage` says where it is (in memory
+only, for display):
+
+| `stage` | `stage_detail` |
+|---|---|
+| `queued` | waiting for a free job slot (`MINIZEP_JOB_CONCURRENCY`) |
+| `waiting_for_group_lock` | what holds the group: `held by job 1a2b3c4d`, `held by the background retry of episode e3c08882`, a synchronous write or a correction |
+| `extracting` | the extraction call: `LLM attempt 2, max_tokens=16000` (retries, raised budgets and a repair round count) |
+| `embedding` | |
+| `judging` | each new fact resolved against the graph, with the contradiction judge where needed: `3/7 facts`, plus the judge's LLM attempt while it runs (`3/7 facts, LLM attempt 1, max_tokens=8000`) |
+| `writing` | |
+| `done`, `failed`, `cancelled` | |
+
+`started_at` is when the job left the queue (it may still wait for the group); `elapsed_ms` runs
+from `created_at` to `finished_at`, or to now. Jobs live in memory (up to 200, unfinished ones are
+never dropped); the episode itself is durable. A job of another group is 404.
+
+### POST /v1/memories/jobs/:id/cancel
+
+Stop an async write that has not finished (`id` as above), e.g. one sent to the wrong group. Needs
+write permission on the job's group (a reader gets 403). No body.
+
+- A `queued` job leaves the queue and never runs.
+- A `running` job is aborted: a job still waiting for the group's lock gives up its place at once;
+  one past it has its LLM request cancelled, and the pipeline writes nothing after that (its writes
+  are one transaction).
+
+Either way the answer comes when the job has stopped, and the episode is kept as `forgotten` (its
+text stays, like [forget](#post-v1episodesidforget)) with `error` `cancelled before processing`
+(no LLM call had started) or `cancelled while processing`:
+
+```json
+{
+  "group_id": "teamA",
+  "job": { "id": "504315e4-…", "status": "cancelled", "stage": "cancelled", "error": "cancelled while processing", "…": "as GET /v1/memories/jobs/:id" },
+  "episode": { "uuid": "f5c9d7f3-…", "status": "forgotten", "error": "cancelled while processing", "…": "as GET /v1/episodes" }
+}
+```
+
+**409** for a job that has finished (`job 504315e4 already succeeded: a finished job cannot be
+cancelled; forget_episode f5c9d7f3 takes back what it wrote`), also one whose writes were already
+under way when the cancel came, and for an episode that another write of the same text is
+processing.
 
 ### POST /v1/search
 
@@ -302,8 +378,8 @@ ranking ran.
 
 ### GET /v1/entities
 
-`?query=&group_id=&limit=` (limit 1-200, default 50). `query` is a case-insensitive substring of
-the name or the summary.
+`?query=&group_id=&limit=&offset=` (limit 1-200, default 50). `query` is a case-insensitive substring of
+the name or the summary. The zero-based offset applies after filtering and sorting by creation time and UUID. The response includes the total count of matches before pagination.
 
 ```json
 { "group_id": "teamA",
@@ -357,6 +433,7 @@ that was known at `as_of`. Query: `group_id`, `at`, `as_of`.
 ### GET /v1/graph
 
 The nodes and edges of one group at one (`at`, `as_of`) instant, for drawing the graph.
+`matching_edges` counts matching edges before applying the limit.
 
 | Query      | Notes |
 |------------|-------|
@@ -400,13 +477,14 @@ The groups the caller may open, most recent episode first, with its role in each
 `writer` or `owner`):
 
 ```json
-{ "default_group": "teamA",
+{ "default_group": "teamA", "bound_group": null,
   "groups": [ { "group_id": "teamA", "role": "writer", "entities": 4, "facts": 2, "active_facts": 1,
                 "episodes": 3, "failed_episodes": 0, "last_episode_at": "2026-09-25T06:14:54.414Z" } ] }
 ```
 
-A token lists the groups it holds by name (empty ones included), every group holding data that a
-pattern it holds matches (`bob/*`), and its default group when it may read it. A caller allowed
+`bound_group` is the group of the `X-Minizep-Group` header (then also `default_group`), else
+`null`. A token lists the groups it holds by name (empty ones included), every group holding data
+that a pattern it holds matches (`bob/*`), and its default group when it may read it. A caller allowed
 any group (anonymous mode, an admin's unrestricted token, or the UI with `MINIZEP_UI_GROUPS=*`)
 lists every group that holds an episode or an entity.
 
@@ -421,7 +499,12 @@ Query: `at`, `as_of`, `group_id`, `limit` (1-1000, default 100).
 
 ### GET /v1/episodes
 
-Raw ingested text (provenance), newest first. Query: `group_id`, `limit` (1-100, default 20).
+Raw notes, newest first. Use `group_id`, zero-based `offset` and `limit` (1–100, default 20).
+Filter by `status`, `format`, `source_id`, `as_of` (ingestion time cutoff) or `reference`
+(any, none, path, url, job_id, commit, sha256). The case-insensitive `query` matches title,
+content, UUID or reference values. All filters operate on permitted notes. `counts` covers all
+matching pages before the status filter, `total` includes that filter, and `failed_in_group`
+counts all failures in the authorized group independently of search and time filters.
 
 ```json
 { "group_id": "teamA",
@@ -639,7 +722,8 @@ Streamable HTTP transport, stateful sessions. Clients send `initialize` without 
 use the returned `Mcp-Session-Id` afterwards.
 
 - A session is **bound to the token that created it**: a request with another token and that
-  session id is refused with 403 (`session belongs to another token`).
+  session id is refused with 403 (`session belongs to another token`). It also keeps the group
+  bound at `initialize` ([groups](#groups)): another binding on a later request is a 400.
 - Unknown or expired session id: 404 (`Session not found`); per the MCP specification the client
   starts a new session. `minizep-proxy` does this transparently.
 - Sessions expire after `MINIZEP_SESSION_TTL_MS` (default 30 min) without requests. A client's open
@@ -659,9 +743,10 @@ A model that connects needs no client-side instructions:
 - The instructions end with the groups the connection may use and its role in each (its token's
   groups, or "any group" for stdio and anonymous mode), name the read-only ones, and tell the model to
   pass `group_id` for a project's own group and to call `list_groups` before concluding the default
-  group has nothing.
+  group has nothing. On a [bound](#groups) connection they begin with
+  `This connection is bound to group "<g>"`.
 - A connection that may write nowhere (every group read-only) is not offered the write tools
-  (`add_memory`, `invalidate_fact`, `reopen_fact`, `forget_episode`, `retry_failed`). A session
+  (`add_memory`, `cancel_job`, `invalidate_fact`, `reopen_fact`, `forget_episode`, `retry_failed`). A session
   follows grant and token changes at its next request: a revoked token gets 403, a group that became
   read-only a tool error.
 - The `memory_guide` tool returns the full method, [docs/MEMORY-GUIDE.md](MEMORY-GUIDE.md), also
@@ -670,7 +755,7 @@ A model that connects needs no client-side instructions:
 - Every tool description says when to use the tool and ends with "See memory_guide."
 - Tool annotations let a client run reads without asking and ask before corrections:
   `readOnlyHint` on the read tools; `add_memory` is not destructive and idempotent; `retry_failed`
-  is not destructive; `invalidate_fact`, `reopen_fact` and `forget_episode` are destructive
+  and `cancel_job` are not destructive; `invalidate_fact`, `reopen_fact` and `forget_episode` are destructive
   (history is kept, but what the memory holds true changes). `openWorldHint` is false everywhere.
 
 ### Tools
@@ -680,13 +765,14 @@ rendering and the same JSON as the REST API in `structuredContent`.
 
 | Tool                | Arguments | REST equivalent | Kind |
 |---------------------|-----------|-----------------|------|
-| `add_memory`        | `content`, `group_id?`, `valid_at?`, `source?`, `name?`, `idempotency_key?`, `async?` | `POST /v1/memories` | write |
+| `add_memory`        | `content`, `group_id?`, `valid_at?`, `source?`, `name?`, `idempotency_key?`, `source_ref?`, `async?` | `POST /v1/memories` | write |
 | `memory_job_status` | `job_id?` (omit to list recent jobs), `limit?` | `GET /v1/memories/jobs/:id` | read |
+| `cancel_job`        | `job_id` (uuid or 8+ char prefix) | `POST /v1/memories/jobs/:id/cancel` | write |
 | `search_facts`      | `query`, `group_id?`, `limit?`, `at?`, `as_of?`, `include_historical?` | `POST /v1/search` | read |
 | `facts_about`       | `entity`, `group_id?`, `at?`, `as_of?`, `include_historical?`, `limit?` | `GET /v1/entities/:name/facts` | read |
 | `facts_at`          | `timestamp?` (valid time, default now), `as_of?`, `group_id?`, `limit?` (default 100) | `GET /v1/facts` | read |
-| `list_entities`     | `query?`, `group_id?`, `limit?` | `GET /v1/entities` | read |
-| `list_episodes`     | `group_id?`, `limit?` | `GET /v1/episodes` (text preview only) | read |
+| `list_entities`     | `query?`, `group_id?`, `limit?`, `offset?` | `GET /v1/entities` | read |
+| `list_episodes`     | `group_id?`, `limit?`, `offset?`, `query?`, `source_id?`, `format?`, `status?`, `reference?`, `as_of?` | `GET /v1/episodes` (text preview only) | read |
 | `get_episode`       | `id` (uuid or 8+ char prefix), `group_id?` | `GET /v1/episodes/:id` | read |
 | `invalidate_fact`   | `uuid`, `reason`, `at?`, `retract?`, `group_id?` | `POST /v1/facts/:uuid/invalidate` | destructive |
 | `reopen_fact`       | `uuid`, `reason`, `invalid_at?`, `group_id?` | `POST /v1/facts/:uuid/reopen` | destructive |
@@ -697,7 +783,9 @@ rendering and the same JSON as the REST API in `structuredContent`.
 | `memory_guide`      | none | `GET /v1/guide` | read |
 
 `add_memory` reports `processed`, `duplicate`, `queued` or `failed`; a failed extraction is a tool
-error (`isError: true`) whose text says the episode is stored for retry. Fact lines look like
+error (`isError: true`) whose text says the episode is stored for retry. `queued` says the write
+typically takes 1-2 minutes, to poll `memory_job_status` every 15 s and that `cancel_job` stops it;
+`memory_job_status` prints the stage, `started` and `elapsed`. Fact lines look like
 
 ```
 [160f2ea7] Alice --WORKS_AT--> Acme | "Alice works at Acme" | since 2024-03-01 | ep 6eeafffa
@@ -707,9 +795,15 @@ with the validity rendered as `since <start>`, `true <start> → <end>`, `since 
 <future end>`, `from <future start>`, `still true` (start unknown) or `retracted`. The bracketed
 prefix is what `invalidate_fact` and `reopen_fact` take. `ep` lists the first three `episodes`
 (8-character prefixes, oldest first, `+N` for the rest): what `get_episode` and `forget_episode`
-take, and the only way to them for a client that shows the model the text alone.
+take, and the only way to them for a client that shows the model the text alone. A fact with
+`sources` ends in `| src <path>@<commit7> job <id>` for the first two distinct records (`; `
+between them, `+N` for the rest; a URL stands in for a missing path; a path or URL over 60
+characters keeps its end, after a URL's host, and a job id over 30 its start); `get_episode`
+prints the episode's whole `source_ref` on a `src` line. `add_memory` and `memory_job_status`
+print a `note:` line for each `resolved` entry.
 
-`minizep-proxy` forwards the instructions, the tool list and its annotations as they are.
+`minizep-proxy` forwards the instructions, the tool list and its annotations as they are, and binds
+a group when `MINIZEP_HTTP_URL` ends in `?group=<g>`.
 
 ### stdio clients
 
@@ -782,8 +876,11 @@ MINIZEP_UI=1
   10 min) the server re-processes the oldest failed episodes tried fewer than `MINIZEP_RETRY_MAX`
   times (default 3), up to 5 per pass, each under its group's lock like any ingestion. After that
   it is left alone (`given_up` in [stats](#get-v1stats)) until
-  [retry-failed](#post-v1episodesretry-failed) or a resend of the same text. The stdio server does
-  the same.
+  [retry-failed](#post-v1episodesretry-failed) or a resend of the same text. A group with an
+  async write queued or running is skipped for that pass, so no retry starts ahead of the write,
+  and a retry already running gives way to any write, correction or retry-failed for its group:
+  its LLM calls are cancelled, the episode stays `failed` without counting that attempt, and a
+  later pass takes it again. Shutdown cancels it the same way. The stdio server does the same.
 - On SIGTERM/SIGINT the server stops accepting requests, waits up to `MINIZEP_DRAIN_TIMEOUT_MS`
   (default 120 s) for queued and in-flight ingestion, writes the snapshot and exits. Work not done
   by then stays `pending` and is picked up at the next start. A second signal exits at once.
@@ -810,3 +907,29 @@ MINIZEP_UI=1
 
 Storage, LLM and embedding settings (`MINIZEP_DATABASE_URL`, `MINIZEP_DB`, `MINIZEP_LLM_*`,
 `MINIZEP_EMBED_*`, …) are described in the README.
+
+## Project memory extensions
+
+See [MCP sources](MCP-SOURCES.md). POST `/v1/groups` takes `group_id` and optional
+`set_default` for the current owner token. Episode rows may include a server-derived
+`writer` with source_id, label, credential_id, user and optional model. Fact results
+may include `writers` per supporting episode, separately from document references.
+GET `/v1/episodes` supports substring `query`, exact `source_id` and zero-based `offset`.
+
+## 檢索模式
+
+預設為 `balanced`。在「全部專案 / All groups」設定專案模式，在「連接管理 / Access」設定目前 Token。以未受限的帳號憑據登入後，可在「我的 Token / My tokens」調整同帳號其他憑據。讀取權限與寫入權限維持不變。
+
+| 選項 | 用途 | 純向量門檻 | 向量 / 關鍵字權重 | RRF k | 直接 / 一跳加分係數 |
+|---|---|---:|---:|---:|---:|
+| balanced | 日常檢索 | 0.30 | 1 / 1 | 60 | 0.5 / 0.25 |
+| recall | 跨語言、研究與探索 | 0.26 | 1.5 / 1 | 10 | 1 / 0 |
+| inherit | 清除此層設定 | 跟隨上層 | 跟隨上層 | 跟隨上層 | 跟隨上層 |
+
+兩個模式在向量可用、無直接實體關聯且最佳相似度低於 0.24 時均回空。高召回可能帶回只有主題相近的內容，確認版本、主機或產品名稱時請查閱原文。若向量服務不可用，檢索回退至關鍵字及舊版圖譜加分。
+
+生效順序是 Token、精確專案 ID、伺服器。專案設定不套用到子專案。Token 設定適用於共用該憑據的所有連線，按每次查詢解析。既有 HTTP MCP 連線毋須重新登入或重建向量。伺服器可透過 MINIZEP_SEARCH_PROFILE=default 保留舊版基線。顯式 MINIZEP_SEARCH_MIN_COSINE 會覆蓋各模式的純向量門檻。
+
+`POST /v1/search-profile` 接受 JSON，例如 `{"scope":"project","target":"alice/atlas","profile":"recall"}`。專案設定需要 owner 權限。設置憑據時 scope 使用 token，target 使用 /v1/me 或 /v1/me/tokens 中的憑據 ID，不使用密鑰。受限 Token 只能調整自己的偏好。管理員可管理資料庫內的其他 Token。設定 profile 為 inherit 可移除覆寫。
+
+`GET /v1/groups` 和 MCP `list_groups` 顯示每個專案的實際模式及來源。`POST /v1/search` 和 MCP `search_facts` 回傳 search_profile、profile_source、project_profile、token_profile、min_cosine 及 degraded。PostgreSQL 的設定存在獨立表 mz_search_profiles。記憶體模式會在服務重啟後重置。

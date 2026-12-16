@@ -141,6 +141,31 @@ systemd-analyze security minizep              # 查看沙箱评分
 - Postgres 容器只绑定回环（`setup.sh` 的 `-p 127.0.0.1:5433:5432`），不要把它发布到 VPN 上。
 - embedding 网关上的 `embed-proxy.py` 默认监听 `0.0.0.0`，在网关主机上用 `PROXY_LISTEN_HOST` 设成它的 VPN 地址。
 
+### 加 HTTPS（同机的 TLS 反向代理）
+
+浏览器只在 https（或 localhost）下提供剪贴板等 API，一些 MCP 客户端也只接 https。在同一台机器上放一个
+反向代理终结 TLS，转发到回环的 8787 即可；明文的 8787 可以照旧留给已有的客户端。以 Caddy 为例，证书来自
+内部 step-ca 的 ACME（CA 在 VPN 上能连到本机做 HTTP-01 验证，不用碰 DNS）：
+
+```caddyfile
+minizep.tailnet.example {
+	bind 100.64.0.10                     # 只绑 VPN 地址
+	tls {
+		ca https://ca.tailnet.example/acme/acme/directory
+		ca_root /etc/caddy/internal-root.pem
+	}
+	@minizep path /mcp /mcp/* /v1 /v1/* /ui /ui/* /health
+	handle @minizep {
+		reverse_proxy 127.0.0.1:8787
+	}
+}
+```
+
+- UI 用主机名打开，所以要把它加进 `MINIZEP_UI_HOSTS`。
+- 代理必须和 minizep 在同一台机器上：只有来自回环的请求，`X-Forwarded-Proto: https` 才会让 UI 接受
+  `https://<主机名>` 的 Origin 并给会话 cookie 加 `Secure`，`X-Forwarded-For` 的最后一项才会被当作
+  登录限流的客户端地址。外部请求带这些头一律忽略。
+
 ## 4. Token 与 group
 
 多人共用一台服务时，用数据库里的用户：每人一个 workspace（`bob`、`bob/*`），按 group 授予
@@ -245,7 +270,9 @@ claude mcp add --transport http minizep http://100.64.0.10:8787/mcp \
 }
 ```
 
-两种方式看到的是同一份图谱，能用哪些 group 由 token 决定。
+两种方式看到的是同一份图谱，能用哪些 group 由 token 决定。项目有自己的 group 时，在地址后加
+`?group=<group>`（代理加在 `MINIZEP_HTTP_URL` 上），不传 `group_id` 的调用就用它，见
+[ACCESS.md](ACCESS.md#binding-a-connection-to-a-group)。
 
 客户端里不用另写使用说明：服务在 `initialize` 时返回 `instructions`（先查再答、一件事一次
 `add_memory`、用户纠正时当场修），模型可以调用 `memory_guide` 读完整方法，即
@@ -269,9 +296,10 @@ curl -sS "${auth[@]}" "$MINIZEP_URL/v1/memories" -d '{
   "content": "Alice Chen joined Globex as a Staff Engineer on 2026-03-02.",
   "group_id": "teamA", "source": "text", "valid_at": "2026-03-02T09:00:00+08:00"}'
 
-# 异步写入：episode 落盘后立即返回 job id
+# 异步写入：episode 落盘后立即返回 job id；推理模型下通常 1~2 分钟，stage 显示做到哪一步
 curl -sS "${auth[@]}" "$MINIZEP_URL/v1/memories" -d '{"content": "...", "async": true}'
 curl -sS "${auth[@]}" "$MINIZEP_URL/v1/memories/jobs/<job-id>"
+curl -sS "${auth[@]}" -X POST "$MINIZEP_URL/v1/memories/jobs/<job-id>/cancel"   # 未完成的写入不再写，episode 记为 forgotten
 
 # 检索；加 at / as_of / include_historical 做时间旅行
 curl -sS "${auth[@]}" "$MINIZEP_URL/v1/search" -d '{"query": "Where does Alice work?", "limit": 5}'
@@ -351,9 +379,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H 'Origin: http://evil.example' \
 
 ## 9. 测试只连一次性数据库
 
-Postgres 相关的测试按这个顺序找数据库：`MINIZEP_TEST_DATABASE_URL` → `MINIZEP_DATABASE_URL` →
-`/var/tmp/minizep-pg/url`。在生产主机上后两个指向的就是**生产库**，而测试会在里面建 schema、
-`TRUNCATE`、`ALTER TABLE`。所以：
+Postgres 测试只读取 `MINIZEP_TEST_DATABASE_URL`。测试会建表、清空测试 schema，请使用独立的临时数据库。
 
 - 测试在开发机或 CI 上跑，不在生产主机上跑；`install.sh` 不跑测试。
 - 需要 Postgres 用例时，起一个一次性的容器，并**显式**设置 `MINIZEP_TEST_DATABASE_URL`：
@@ -368,7 +394,7 @@ Postgres 相关的测试按这个顺序找数据库：`MINIZEP_TEST_DATABASE_URL
   docker stop minizep-pg-test          # --rm：容器和数据一起删掉
   ```
 
-- 不设 `MINIZEP_TEST_DATABASE_URL` 时 `npm test` 里的 Postgres 用例会跳过（前提是另外两个来源也不存在）。
+- 不设 `MINIZEP_TEST_DATABASE_URL` 时 `npm test` 里的 Postgres 用例会跳过。
 - 永远不要把 `MINIZEP_TEST_DATABASE_URL` 写进服务的 env 文件。
 
 部署脚本自己的测试不需要数据库也不需要 root：
@@ -424,7 +450,7 @@ minizep 只知道 `MINIZEP_EMBED_URL`。把它指向网关上的 `embed-proxy.py
 Slurm 作业有时限，"常驻"靠 `infra/embedding/supervise.sh` 提前换班：剩余时间不足 `LEAD` 时提交新作业，
 新作业 `/health` 返回 200 后才把 `current-target` 切过去，`GRACE` 秒后取消旧作业；`embed-proxy.py`
 跟随 `current-target`，所以换班时 minizep 不需要改配置也不需要重启。细节见 README 的
-[Embedding 服务位置](../README.md#embedding-服务位置) 和 [`infra/embedding/`](../infra/embedding/)
+[Embedding 服务位置](../README.zh-CN.md#embedding-服务位置) 和 [`infra/embedding/`](../infra/embedding/)
 各脚本开头的注释。
 
 没有可用后端的时候：

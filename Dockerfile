@@ -13,7 +13,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
-# the web UI page (served on /ui only when MINIZEP_UI_GROUPS is set)
+COPY LICENSE ./LICENSE
+# the web UI page (enable login at /ui with MINIZEP_UI=1)
 COPY ui ./ui
 # the usage guide the memory_guide tool and GET /v1/guide serve
 COPY docs/MEMORY-GUIDE.md ./docs/MEMORY-GUIDE.md
@@ -21,7 +22,7 @@ COPY docs/MEMORY-GUIDE.md ./docs/MEMORY-GUIDE.md
 # run unprivileged
 USER node
 
-# The service refuses to start without MINIZEP_TOKENS (or explicit anonymous
+# The service refuses to start without configured users or MINIZEP_TOKENS (or explicit anonymous
 # opt-in), so a misconfigured deployment fails loudly instead of serving an
 # unauthenticated graph.
 ENV MINIZEP_HOST=0.0.0.0

@@ -3,11 +3,13 @@ import type {
   ContradictionExisting,
   ContradictionVerdict,
   Embedder,
+  ExtractedEntity,
   ExtractedFact,
   ExtractedInvalidation,
   ExtractionResult,
   ExtractOptions,
   KnownFact,
+  LLMCallContext,
   LLMProvider,
 } from './interfaces.js';
 import { calendarDay, localTimeZone } from '../util/time.js';
@@ -18,18 +20,22 @@ import { join } from 'node:path';
 
 /**
  * OpenAI-compatible chat-completions client used as the graph extraction LLM.
- * Verified against DeepSeek (`api.deepseek.com`): use `deepseek-flash`, NOT
- * `deepseek-v4-pro` — the pro model is a reasoning model whose entire
- * max_tokens budget gets consumed by reasoning_content, yielding empty content.
+ * Verified against DeepSeek (`api.deepseek.com`). Both `deepseek-flash` and
+ * `deepseek-v4-pro` reason before they answer, and the reasoning counts
+ * against max_tokens: a budget spent on it yields empty or cut-off content
+ * (see chat()).
  */
 export interface LLMConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
-  /** reasoning models spend tokens before emitting content */
+  /** max_tokens of a first request; reasoning models spend tokens before emitting content (default 8000) */
   maxTokens?: number;
+  /** a reply cut off by max_tokens is asked again with the budget doubled, up to this (default 4 × maxTokens) */
+  maxTokensCap?: number;
+  /** per request at maxTokens, in proportion for a larger budget (default 120000) */
   timeoutMs?: number;
-  /** retry attempts for transient failures (default 3) */
+  /** attempts in all for transient failures (default 3) */
   retries?: number;
   /** base backoff in ms, doubled per attempt (default 500) */
   backoffMs?: number;
@@ -45,7 +51,24 @@ export interface LLMConfig {
    * Turn it off for an endpoint that rejects the field.
    */
   jsonMode?: boolean;
+  /**
+   * Fields merged into every request body, for provider-specific switches
+   * such as turning reasoning off. The model, messages and max_tokens stay
+   * this client's.
+   */
+  extraBody?: Record<string, unknown>;
 }
+
+const DEFAULT_MAX_TOKENS = 8000;
+
+/** The longest delay a Node timer takes: a longer AbortSignal.timeout fires after 1 ms. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** No model answers with more; a larger max_tokens is a typo. */
+const MAX_TOKENS_LIMIT = 1_000_000;
+
+/** Empty content from a reply that used this share of max_tokens: the budget ran out, most likely on reasoning. */
+const NEAR_BUDGET = 0.9;
 
 type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
@@ -58,7 +81,7 @@ function envFlag(name: string, fallback: boolean): boolean {
 
 const EXTRACTION_SYSTEM = `You extract a temporal knowledge graph from one text.
 Return ONLY a JSON object, no prose, no markdown fences:
-{"entities":[{"name":"string","labels":["Person"|"Organization"|"Product"|"Host"|"Project"|"Job"|"Role"|"Concept"|"Event"|"Location"|"Preference"],"summary":"string"}],
+{"entities":[{"name":"string","mention":"string, optional","labels":["Person"|"Organization"|"Product"|"Host"|"Project"|"Job"|"Role"|"Concept"|"Event"|"Location"|"Preference"],"summary":"string"}],
  "facts":[{"sourceName":"string","targetName":"string","relation":"SCREAMING_SNAKE_CASE","fact":"self-contained sentence","validAt":"ISO-8601 or null","invalidAt":"ISO-8601 or null","replacesPrevious":false}],
  "invalidations":[{"sourceName":"string","targetName":"string","relation":"SCREAMING_SNAKE_CASE or null","invalidAt":"ISO-8601 or null","reason":"short justification"}]}
 
@@ -85,7 +108,14 @@ Entities:
   quantities, bare numbers, dates, weekdays, times and durations. A value stays in the sentence of the
   fact between the named entities it qualifies ("Grafana on web-1 listens on 192.0.2.10:3000" is the fact
   Grafana --RUNS_ON--> web-1), or in the summary of the one entity it describes.
-- Reuse the exact name of a known entity when the text refers to it, also by a shorter or longer form.
+- Reuse the exact name of a known entity only for the same referent: the text uses its name, or an
+  alias, abbreviation or other spelling of it. A name with a qualifier ("unified KEEP", "U arm", "seed 2",
+  "job 749", "KEEP 試驗模型") is a different entity from the bare name ("KEEP") unless the text says
+  they are the same: reuse a known entity with that same qualifier, else create one with the text's name.
+  Example: known "KEEP" (a method); text "unified U (unified KEEP) scored 0.9408 on dev2, Slurm array
+  866" -> the result belongs to "unified KEEP" (or the known entity with that qualifier), never "KEEP".
+- mention: when you reuse a known name for different words in the text, those words ("Alice" for the
+  known "Alice Chen"); omit it otherwise.
 - summary: one or two sentences on who or what the entity is, with the properties the text gives it.
   For a known entity return an UPDATED summary that keeps what its known summary says and adds what
   this text says; if the text adds nothing about it, return "". A summary states current values: when
@@ -185,10 +215,16 @@ Return ONLY JSON: {"contradicts": true|false, "which": [numbers of the ended fac
 export class OpenAICompatLLM implements LLMProvider {
   private readonly timeZone: string;
   private readonly jsonMode: boolean;
+  private readonly maxTokens: number;
+  private readonly maxTokensCap: number;
+  private readonly timeoutMs: number;
 
   constructor(private cfg: LLMConfig) {
     this.timeZone = cfg.timeZone ?? process.env.MINIZEP_TIMEZONE ?? localTimeZone();
     this.jsonMode = cfg.jsonMode ?? envFlag('MINIZEP_LLM_JSON_MODE', true);
+    this.maxTokens = cfg.maxTokens ?? DEFAULT_MAX_TOKENS;
+    this.maxTokensCap = Math.max(cfg.maxTokensCap ?? 4 * this.maxTokens, this.maxTokens);
+    this.timeoutMs = cfg.timeoutMs ?? 120_000;
     // an unknown zone would fail every extraction; fail at construction instead
     try {
       formatReferenceTime(new Date(), this.timeZone);
@@ -200,50 +236,93 @@ export class OpenAICompatLLM implements LLMProvider {
   /**
    * One chat completion, with retries.
    *
-   * Two failure modes are treated as retryable because they are transient and
-   * observed in practice against DeepSeek:
-   *   - HTTP 429 / 5xx (rate limit, upstream hiccup)
-   *   - empty `content` because the reasoning budget consumed all max_tokens
+   * Transient failures are sent again as they are, after a backoff, up to
+   * `retries` attempts in all: HTTP 429 / 5xx, a network error or timeout,
+   * and empty content. A reply cut off by max_tokens is not: a reasoning
+   * model that spent the budget thinking would spend it again, so the request
+   * goes again with the budget doubled, up to maxTokensCap, and fails there.
+   * A request has time in proportion to its budget (see timeoutFor); one with
+   * a raised budget that times out all the same is not sent again, as another
+   * try would take as long. A call the caller aborts (`signal`) stops at once
+   * with the signal's reason; `onRequest` is told of every request sent.
+   * Returns the reply and the budget it took.
    */
-  private async chat(messages: ChatMessage[], maxTokens: number): Promise<string> {
+  private async chat(
+    messages: ChatMessage[],
+    maxTokens: number,
+    label: string,
+    context?: LLMCallContext,
+  ): Promise<{ content: string; maxTokens: number }> {
+    const signal = context?.signal;
     const attempts = this.cfg.retries ?? 3;
-    let lastErr: Error | undefined;
-
-    for (let i = 0; i < attempts; i++) {
+    let failures = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      context?.onRequest?.(maxTokens);
       try {
-        return await this.chatOnce(messages, maxTokens);
+        return { content: await this.chatOnce(messages, maxTokens, label, signal), maxTokens };
       } catch (err) {
-        lastErr = err as Error;
-        const retryable = /empty content|HTTP (429|5\d\d)|fetch failed|timeout|aborted/i.test(lastErr.message);
-        if (!retryable || i === attempts - 1) break;
-        const backoff = (this.cfg.backoffMs ?? 500) * 2 ** i;
-        console.error(`[minizep] LLM attempt ${i + 1}/${attempts} failed (${lastErr.message.slice(0, 80)}); retrying in ${backoff}ms`);
-        await new Promise((r) => setTimeout(r, backoff));
+        if (signal?.aborted) throw signal.reason;
+        if (err instanceof BudgetExhaustedError) {
+          if (maxTokens >= this.maxTokensCap) {
+            throw new BudgetExhaustedError(
+              `${err.message}; that is the cap: raise MINIZEP_LLM_MAX_TOKENS_CAP, or turn reasoning off with MINIZEP_LLM_EXTRA_BODY`,
+            );
+          }
+          maxTokens = Math.min(maxTokens * 2, this.maxTokensCap);
+          console.error(`[minizep] LLM ${label}: ${err.message}; asking again with max_tokens=${maxTokens}`);
+          continue;
+        }
+        const e = err as Error;
+        // (AbortSignal.timeout rejects fetch with a TimeoutError)
+        if (e?.name === 'TimeoutError' && maxTokens > this.maxTokens) {
+          throw new Error(
+            `LLM request timed out after ${this.timeoutFor(maxTokens)}ms at max_tokens=${maxTokens}, a budget raised ` +
+              'after a cut-off reply; not sent again: raise MINIZEP_LLM_TIMEOUT_MS (the time a request at ' +
+              'MINIZEP_LLM_MAX_TOKENS gets, in proportion above it) or lower MINIZEP_LLM_MAX_TOKENS_CAP',
+          );
+        }
+        failures++;
+        const retryable = /empty content|HTTP (429|5\d\d)|fetch failed|timeout|aborted/i.test(e.message);
+        if (!retryable || failures >= attempts) throw e;
+        const backoff = (this.cfg.backoffMs ?? 500) * 2 ** (failures - 1);
+        console.error(`[minizep] LLM attempt ${failures}/${attempts} failed (${e.message.slice(0, 80)}); retrying in ${backoff}ms`);
+        await sleep(backoff, signal);
       }
     }
-    throw lastErr;
   }
 
   /**
-   * A chat answered with one JSON object. A reply that does not parse is
-   * handed back once with the parse error; a second bad reply throws, which
-   * fails the episode like any other extraction error.
+   * A request's timeout: timeoutMs at the first budget, and in proportion
+   * above it, since a reply that uses its budget takes time in proportion to
+   * it (a doubled budget gets twice as long).
    */
-  private async chatJson(system: string, userPrompt: string, maxTokens: number): Promise<unknown> {
+  private timeoutFor(maxTokens: number): number {
+    return Math.min(Math.round((this.timeoutMs * maxTokens) / this.maxTokens), MAX_TIMEOUT_MS);
+  }
+
+  /**
+   * A chat answered with one JSON object. A complete reply that does not
+   * parse is handed back once with the parse error, with the budget that
+   * reply took; a second bad reply throws, which fails the episode like any
+   * other extraction error. A cut-off reply never gets here (see chat()).
+   */
+  private async chatJson(system: string, userPrompt: string, kind: string, context?: LLMCallContext): Promise<unknown> {
     const messages: ChatMessage[] = [
       { role: 'system', content: system },
       { role: 'user', content: userPrompt },
     ];
-    const raw = await this.chat(messages, maxTokens);
+    const label = callLabel(kind, context);
+    const first = await this.chat(messages, this.maxTokens, label, context);
     try {
-      return parseJsonObject(raw);
+      return parseJsonObject(first.content);
     } catch (err) {
       if (!(err instanceof JsonReplyError)) throw err;
-      console.error(`[minizep] LLM reply is not valid JSON (${err.problem}); asking once more`);
+      console.error(`[minizep] LLM ${label}: reply is not valid JSON (${err.problem}); asking once more`);
       const again = await this.chat(
         [
           ...messages,
-          { role: 'assistant', content: raw },
+          { role: 'assistant', content: first.content },
           {
             role: 'user',
             content:
@@ -251,42 +330,68 @@ export class OpenAICompatLLM implements LLMProvider {
               'Return valid JSON only: the whole object, no prose, no markdown fences.',
           },
         ],
-        maxTokens,
+        first.maxTokens,
+        `${label} (repair)`,
+        context,
       );
-      return parseJsonObject(again);
+      return parseJsonObject(again.content);
     }
   }
 
-  private async chatOnce(messages: ChatMessage[], maxTokens: number): Promise<string> {
-    const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${this.cfg.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: this.cfg.model,
-        messages,
-        temperature: 0,
-        max_tokens: maxTokens,
-        ...(this.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      }),
-      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 120_000),
-    });
-    if (!res.ok) throw new Error(`LLM HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const data = (await res.json()) as {
-      choices: { message: { content?: string; reasoning_content?: string } }[];
-      usage?: { completion_tokens_details?: { reasoning_tokens?: number } };
-    };
-    const msg = data.choices?.[0]?.message;
-    const content = msg?.content ?? '';
-    if (!content.trim()) {
+  /** One request, logged in one line: what it was for, how long it took, what the budget went to. */
+  private async chatOnce(messages: ChatMessage[], maxTokens: number, label: string, signal?: AbortSignal): Promise<string> {
+    const started = Date.now();
+    let outcome = '';
+    try {
+      const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${this.cfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          temperature: 0,
+          ...(this.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          ...this.cfg.extraBody,
+          model: this.cfg.model,
+          messages,
+          max_tokens: maxTokens,
+        }),
+        signal: signal
+          ? AbortSignal.any([AbortSignal.timeout(this.timeoutFor(maxTokens)), signal])
+          : AbortSignal.timeout(this.timeoutFor(maxTokens)),
+      });
+      if (!res.ok) throw new Error(`LLM HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string | null; reasoning_content?: string }; finish_reason?: string | null }[];
+        usage?: { completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
+      };
+      const choice = data.choices?.[0];
+      const finish = choice?.finish_reason ?? '?';
+      const completion = data.usage?.completion_tokens;
       const reasoning = data.usage?.completion_tokens_details?.reasoning_tokens;
-      throw new Error(
-        `empty content (reasoning_tokens=${reasoning ?? '?'}) — raise max_tokens or use a non-reasoning model`,
-      );
+      outcome = ` finish_reason=${finish} completion_tokens=${completion ?? '?'} reasoning_tokens=${reasoning ?? '?'}`;
+      const content = choice?.message?.content ?? '';
+      const spent = Math.max(completion ?? 0, reasoning ?? 0);
+      if (finish === 'length' || (!content.trim() && spent >= maxTokens * NEAR_BUDGET)) {
+        throw new BudgetExhaustedError(
+          `reply cut off by max_tokens=${maxTokens} (finish_reason=${finish}, reasoning_tokens=${reasoning ?? '?'})`,
+        );
+      }
+      if (!content.trim()) throw new Error(`empty content (reasoning_tokens=${reasoning ?? '?'})`);
+      return content;
+    } catch (err) {
+      outcome +=
+        err instanceof BudgetExhaustedError
+          ? ' cut off'
+          : signal?.aborted
+            ? ' cancelled'
+            : ` failed: ${((err as Error)?.message ?? String(err)).slice(0, 120)}`;
+      throw err;
+    } finally {
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      console.error(`[minizep] LLM ${label} ${secs}s max_tokens=${maxTokens}${outcome}`);
     }
-    return content;
   }
 
   async extract(
@@ -300,9 +405,10 @@ export class OpenAICompatLLM implements LLMProvider {
     const parsed = (await this.chatJson(
       EXTRACTION_SYSTEM,
       buildExtractionPrompt(content, knownEntityNames, knownFacts, opts, this.timeZone),
-      this.cfg.maxTokens ?? 8000,
+      'extract',
+      options.context,
     )) as {
-      entities?: { name: string; labels?: string[]; summary?: string }[];
+      entities?: { name: string; mention?: string | null; labels?: string[]; summary?: string }[];
       facts?: {
         sourceName: string;
         targetName: string;
@@ -321,13 +427,18 @@ export class OpenAICompatLLM implements LLMProvider {
       }[];
     };
 
-    const entities = (parsed.entities ?? [])
+    const entities: ExtractedEntity[] = (parsed.entities ?? [])
       .filter((e) => e && typeof e.name === 'string' && e.name.trim())
-      .map((e) => ({
-        name: e.name.trim(),
-        labels: Array.isArray(e.labels) ? e.labels.filter((l) => typeof l === 'string') : [],
-        summary: typeof e.summary === 'string' ? e.summary.trim() : '',
-      }));
+      .map((e) => {
+        const name = e.name.trim();
+        const mention = typeof e.mention === 'string' ? e.mention.trim() : '';
+        return {
+          name,
+          labels: Array.isArray(e.labels) ? e.labels.filter((l) => typeof l === 'string') : [],
+          summary: typeof e.summary === 'string' ? e.summary.trim() : '',
+          ...(mention && mention !== name ? { mention } : {}),
+        };
+      });
 
     // endpoints may be entities of this text or known ones; the pipeline
     // resolves them against the graph and counts the ones it cannot resolve
@@ -391,6 +502,7 @@ export class OpenAICompatLLM implements LLMProvider {
   async detectContradiction(
     candidate: ContradictionCandidate,
     existing: ContradictionExisting[],
+    context?: LLMCallContext,
   ): Promise<ContradictionVerdict> {
     if (existing.length === 0) return { ended: [], same: [] };
     const list = existing.map((e, i) => `${i + 1}. ${e.fact}${since(e.validAt, this.timeZone)}`).join('\n');
@@ -398,7 +510,8 @@ export class OpenAICompatLLM implements LLMProvider {
       CONTRADICTION_SYSTEM,
       `New fact${candidate.replacesPrevious ? ' (it replaces an earlier value)' : ''}: ` +
         `${candidate.fact}${since(candidate.validAt, this.timeZone)}\n\nExisting facts:\n${list}`,
-      this.cfg.maxTokens ?? 8000,
+      'judge',
+      context,
     );
     const same = parseSame(parsed, existing.length);
     return { ended: parseContradiction(parsed, existing.length), ...(same ? { same } : {}) };
@@ -459,7 +572,7 @@ export function buildExtractionPrompt(
   const summaries = new Map((options.knownEntities ?? []).map((e) => [e.name, e.summary]));
   if (knownEntityNames.length) {
     parts.push(
-      'Known entities (reuse these exact names; the summary is what is already known):\n' +
+      'Known entities (reuse a name exactly, and only for the same referent; the summary is what is already known):\n' +
         knownEntityNames.map((n) => `- ${n}: ${summaries.get(n) || '(no summary yet)'}`).join('\n'),
     );
   }
@@ -508,6 +621,33 @@ export function formatReferenceTime(d: Date, timeZone = 'UTC'): string {
   );
 }
 
+/** "extract episode=0760aeb1 group=speech-demo": what a call was for, in the log. */
+function callLabel(kind: string, context?: LLMCallContext): string {
+  const parts = [kind];
+  if (context?.episodeId) parts.push(`episode=${context.episodeId.slice(0, 8)}`);
+  if (context?.groupId) parts.push(`group=${context.groupId}`);
+  return parts.join(' ');
+}
+
+/**
+ * A reply cut off by max_tokens, or with no content after using up nearly all
+ * of it: a larger budget may finish it, the same request would not.
+ */
+class BudgetExhaustedError extends Error {}
+
+/** Wait `ms`, or less when `signal` aborts (the caller then stops). */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 /** A reply that holds no parseable JSON object; `problem` says why, without the reply. */
 class JsonReplyError extends Error {
   constructor(
@@ -547,9 +687,11 @@ function toDate(v: string | null | undefined): Date | undefined {
  * MINIZEP_REQUIRE_REAL_PROVIDERS=1 in production so a missing key is fatal.
  */
 export function buildLLM(): { llm: LLMProvider; label: string } {
+  // outside the try: a bad setting fails the start, it is no reason to fall back
+  const settings = llmSettingsFromEnv();
   let cfg: LLMConfig;
   try {
-    cfg = loadLLMConfigSync();
+    cfg = { ...credentialsSync(), ...settings };
   } catch (err) {
     const message = (err as Error).message;
     if (process.env.MINIZEP_REQUIRE_REAL_PROVIDERS === '1') {
@@ -572,10 +714,61 @@ export function buildLLM(): { llm: LLMProvider; label: string } {
   return { llm: new OpenAICompatLLM(cfg), label: `${cfg.model} @ ${cfg.baseUrl}` };
 }
 
+/**
+ * The request settings from the environment: MINIZEP_LLM_MAX_TOKENS,
+ * MINIZEP_LLM_MAX_TOKENS_CAP, MINIZEP_LLM_TIMEOUT_MS, MINIZEP_LLM_RETRIES and
+ * MINIZEP_LLM_EXTRA_BODY (a JSON object). A value that is set but unusable
+ * throws, so a typo fails the start instead of running with the default.
+ */
+export function llmSettingsFromEnv(): Pick<LLMConfig, 'maxTokens' | 'maxTokensCap' | 'timeoutMs' | 'retries' | 'extraBody'> {
+  // each name spelled out at its read, where deploy/test/install.test.sh looks for them
+  const positive = (name: string, value: string | undefined, max: number): number | undefined => {
+    const raw = value?.trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${name} must be an integer from 1 to ${max}, got "${raw}"`);
+    return n;
+  };
+  const maxTokens = positive('MINIZEP_LLM_MAX_TOKENS', process.env.MINIZEP_LLM_MAX_TOKENS, MAX_TOKENS_LIMIT);
+  const maxTokensCap = positive('MINIZEP_LLM_MAX_TOKENS_CAP', process.env.MINIZEP_LLM_MAX_TOKENS_CAP, MAX_TOKENS_LIMIT);
+  if (maxTokensCap !== undefined && maxTokensCap < (maxTokens ?? DEFAULT_MAX_TOKENS)) {
+    throw new Error(
+      `MINIZEP_LLM_MAX_TOKENS_CAP (${maxTokensCap}) is below MINIZEP_LLM_MAX_TOKENS (${maxTokens ?? DEFAULT_MAX_TOKENS})`,
+    );
+  }
+  let extraBody: Record<string, unknown> | undefined;
+  const raw = process.env.MINIZEP_LLM_EXTRA_BODY?.trim();
+  if (raw) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(`MINIZEP_LLM_EXTRA_BODY is not valid JSON: ${(err as Error).message}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('MINIZEP_LLM_EXTRA_BODY must be a JSON object');
+    }
+    extraBody = parsed as Record<string, unknown>;
+  }
+  return {
+    maxTokens,
+    maxTokensCap,
+    timeoutMs: positive('MINIZEP_LLM_TIMEOUT_MS', process.env.MINIZEP_LLM_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    // (the backoff doubles per attempt: past ten it would outgrow a timer too)
+    retries: positive('MINIZEP_LLM_RETRIES', process.env.MINIZEP_LLM_RETRIES, 10),
+    extraBody,
+  };
+}
+
 /** Env-only config, so it works where the developer's dotfiles do not exist. */
 export function loadLLMConfigSync(
   model = process.env.MINIZEP_LLM_MODEL ?? 'deepseek-flash',
 ): LLMConfig {
+  return { ...credentialsSync(model), ...llmSettingsFromEnv() };
+}
+
+/** The endpoint, key and model: explicit env vars, else the machine's provider credentials. */
+function credentialsSync(model = process.env.MINIZEP_LLM_MODEL ?? 'deepseek-flash'): LLMConfig {
   const apiKey = process.env.MINIZEP_LLM_API_KEY;
   const baseUrl = process.env.MINIZEP_LLM_BASE_URL;
   if (apiKey && baseUrl) return { baseUrl, apiKey, model };
@@ -600,9 +793,10 @@ export async function loadLLMConfig(
   provider = process.env.MINIZEP_LLM_PROVIDER ?? 'deepseek',
   model = process.env.MINIZEP_LLM_MODEL ?? 'deepseek-flash',
 ): Promise<LLMConfig> {
+  const settings = llmSettingsFromEnv();
   const envKey = process.env.MINIZEP_LLM_API_KEY;
   const envBase = process.env.MINIZEP_LLM_BASE_URL;
-  if (envKey && envBase) return { baseUrl: envBase, apiKey: envKey, model };
+  if (envKey && envBase) return { baseUrl: envBase, apiKey: envKey, model, ...settings };
 
   const { readFile } = await import('node:fs/promises');
   const { homedir } = await import('node:os');
@@ -614,7 +808,7 @@ export async function loadLLMConfig(
   if (!cfg?.apiKey || !cfg?.baseUrl) {
     throw new Error(`provider "${provider}" not found in ~/.openclaw/openclaw.json`);
   }
-  return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model };
+  return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model, ...settings };
 }
 
 // re-exported for symmetry with the embedders

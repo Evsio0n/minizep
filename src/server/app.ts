@@ -18,20 +18,24 @@ import type { Minizep } from '../index.js';
 import { JobQueue } from '../jobs/queue.js';
 import { MemoryAccessStore, type AccessStore } from '../store/access-store.js';
 import { AccessControl, accessShapes } from './access.js';
-import { isAnonymous, type Principal } from './auth.js';
+import { ZitadelLogin } from './oidc.js';
+import { McpOAuth } from './oauth.js';
+import { bearerSecret, bindGroup, permits, isAnonymous, type Principal } from './auth.js';
 import { bindOnce, listenWithRetry, parseHosts, type RetryOptions, type RetryingListen } from './listen.js';
 import { createRestHandler, parse, readJsonBody, sendJson } from './rest.js';
-import { MemoryService, type SnapshotWriter } from './service.js';
+import { shapes, MemoryService, type SnapshotWriter } from './service.js';
 import { SessionRegistry } from './sessions.js';
 import { registerTools, SERVER_INFO, serverOptionsFor } from './tools.js';
 import {
   LoginThrottle,
   SESSION_COOKIE,
+  clientAddress,
   readCookie,
   sendUiPage,
   sessionCookie,
   uiPrincipal,
   uiRefusal,
+  viaHttps,
   type UiOptions,
 } from './ui.js';
 
@@ -45,6 +49,9 @@ export interface HttpAppOptions {
   allowAnonymous?: boolean;
   /** serve the web UI on /ui: with a login, or without one for fixed groups (see ui.ts) */
   ui?: UiOptions;
+  oauth?: unknown;
+  oidc?: unknown;
+  sourceViews?: boolean;
   jobs?: JobQueue;
   persistence?: SnapshotWriter;
   llmLabel?: string;
@@ -69,6 +76,8 @@ interface McpSession {
   transport: StreamableHTTPServerTransport;
   /** who the tools act for: refreshed from every request's authentication */
   principal: Principal;
+  /** the group bound at initialize, which the instructions name: kept for every later request (see inSession) */
+  boundGroup?: string;
   close(): Promise<void>;
 }
 
@@ -104,20 +113,38 @@ const rpcError = (message: string, code = -32000) => ({ jsonrpc: '2.0', error: {
 export function createHttpApp(opts: HttpAppOptions): HttpApp {
   const log = opts.log ?? (() => undefined);
   const jobs = opts.jobs ?? new JobQueue();
+  const store = opts.access ?? new MemoryAccessStore();
   const service = new MemoryService({
+    searchSettings: store,
+    audit: event => log('memory audit',JSON.stringify(event)),
+    sourceViews: opts.sourceViews,
+    projects: () => access.store.projects(),
+    refreshOwner: id => access.activePrincipal(id),
     zep: opts.zep,
     jobs,
     persistence: opts.persistence,
     llmLabel: opts.llmLabel,
     storeLabel: opts.storeLabel,
     retryMax: opts.retryMax,
+    retryIntervalMs: opts.retryIntervalMs ?? 600_000,
   });
   const access = new AccessControl({
-    store: opts.access ?? new MemoryAccessStore(),
+    listGroups: () => opts.zep.store.listGroups?.() ?? Promise.reject(new Error("group listing unavailable")),
+    store,
     tokens: opts.tokens,
     allowAnonymous: opts.allowAnonymous,
     log,
   });
+  opts.zep.ingest.authorizeWriter = async episode => {
+    const writer = episode.writer;
+    if (!writer) return true;
+    const current = await access.activePrincipal(writer.credential_id);
+    return !!current && current.writer?.source_id === writer.source_id && permits(current, episode.groupId, 'write');
+  };
+  if (opts.oauth && (!opts.ui || opts.ui.groups || opts.allowAnonymous)) throw new Error('OAuth requires UI login and authenticated MCP');
+  if (opts.oidc && (!opts.ui || opts.ui.groups || opts.allowAnonymous)) throw new Error('OIDC requires authenticated UI');
+  const oidc = opts.oidc ? new ZitadelLogin(opts.oidc, access) : undefined;
+  const oauth = opts.oauth ? new McpOAuth(opts.oauth, access) : undefined;
   const sessions = new SessionRegistry<McpSession>({ ttlMs: opts.sessionTtlMs, maxSessions: opts.maxSessions });
   sessions.startSweeping();
   const rest = createRestHandler({
@@ -142,7 +169,7 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
 
   /** A new MCP server + transport acting for `principal`; registered once initialised. */
   async function openSession(principal: Principal, onReady: () => void): Promise<McpSession> {
-    const server = new McpServer(SERVER_INFO, serverOptionsFor(principal));
+    const server = new McpServer(SERVER_INFO, serverOptionsFor(principal, service.sourceViews));
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
@@ -150,7 +177,13 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
         onReady();
       },
     });
-    const session: McpSession = { server, transport, principal, close: () => server.close() };
+    const session: McpSession = {
+      server,
+      transport,
+      principal,
+      ...(principal.boundGroup !== undefined ? { boundGroup: principal.boundGroup } : {}),
+      close: () => server.close(),
+    };
     registerTools(server, { service, principal: () => session.principal });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
@@ -178,7 +211,12 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
       // 404 tells a client to start a new session; 403: someone else's session
       if (!found.ok) return sendJson(res, found.status, rpcError(found.error, found.status === 404 ? -32001 : -32000));
       // the same token, but its grants may have changed since the session began
-      found.handle.principal = principal;
+      const caller = inSession(principal, found.handle.boundGroup);
+      if (!caller.ok) {
+        found.release();
+        return sendJson(res, caller.status, rpcError(caller.error));
+      }
+      found.handle.principal = caller.principal;
       res.on('close', found.release);
       await found.handle.transport.handleRequest(req, res, body);
       return;
@@ -204,6 +242,10 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // the Host header is client-controlled; only the path matters here
     const url = new URL(req.url ?? '/', 'http://localhost');
+    if (oauth && (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/oauth-'))) {
+      await oauth.route(req, res, url);
+      return;
+    }
     if (url.pathname === '/health') {
       // liveness only: server details are for authenticated callers (/v1/status)
       return sendJson(res, 200, { ok: true });
@@ -215,18 +257,32 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
     const isRest = url.pathname === '/v1' || url.pathname.startsWith('/v1/');
     if (!isMcp && !isRest) return sendJson(res, 404, { error: 'not found' });
 
-    const auth = await access.authenticate(req.headers.authorization);
+    const key = bearerSecret(req.headers.authorization);
+    const auth = isMcp && oauth && key?.startsWith('mzo_')
+      ? await oauth.authenticate(key) : await access.authenticate(req.headers.authorization);
     if (auth.ok && isAnonymous(auth.principal) && !fromLocalClient(req)) {
       // anonymous (development) mode: without a token a browser page could
       // write into the graph cross-site, or read it via DNS rebinding
       return sendJson(res, 403, { error: 'anonymous mode only serves local, non-browser clients' });
     }
     if (!auth.ok) {
-      return sendJson(res, auth.status, { error: auth.error }, auth.status === 401 ? { 'www-authenticate': 'Bearer' } : {});
+      return sendJson(res, auth.status, { error: auth.error }, auth.status === 401 ? { 'www-authenticate': isMcp && oauth ? oauth.www : 'Bearer' } : {});
     }
     if (closing) return sendJson(res, 503, { error: 'server is shutting down' });
-    if (isRest) return rest(req, res, url, auth.principal);
-    return handleMcp(req, res, auth.principal);
+    // bind the connection to a project's group (auth.bindGroup): /mcp?group=, else the
+    // X-Minizep-Group header (clients that cannot change the URL, and REST); an MCP
+    // session keeps the binding of its initialize (see inSession)
+    const header = req.headers['x-minizep-group'];
+    const group = (isMcp ? url.searchParams.get('group') : null) ?? (typeof header === 'string' ? header : null);
+    let principal = auth.principal;
+    if (group !== null) {
+      const bound = bindGroup(principal, group);
+      const error = `group "${group}" not permitted for this token`;
+      if (!bound) return sendJson(res, 403, isMcp ? rpcError(error) : { error });
+      principal = bound;
+    }
+    if (isRest) return rest(req, res, url, principal);
+    return handleMcp(req, res, principal);
   }
 
   /**
@@ -238,6 +294,9 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
     const refused = uiRefusal(req, ui.hosts);
     if (refused) return sendJson(res, 403, { error: refused });
     const path = url.pathname;
+    if (oidc && ['/ui/oidc/start','/ui/oidc/callback','/ui/api/oidc'].includes(path))
+      return oidc.route(req, res, url);
+    if (path === '/ui/api/oidc') return sendJson(res, 200, {enabled:false});
     if (path === '/ui/api' || path.startsWith('/ui/api/')) {
       if (closing) return sendJson(res, 503, { error: 'server is shutting down' });
       res.setHeader('x-content-type-options', 'nosniff');
@@ -270,6 +329,30 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
    * answers the fixed principal and there is nothing to log in to.
    */
   async function handleUiSession(req: IncomingMessage, res: ServerResponse, path: string, ui: UiState): Promise<void> {
+    if (path === '/ui/api/transfer' && req.method==='POST') {
+      const p=await access.sessionPrincipal(readCookie(req,SESSION_COOKIE));
+      if(!p) return sendJson(res,401,{error:'login required'});
+      if(!req.headers.origin) return sendJson(res,403,{error:'browser login required'});
+      const body=await readJsonBody(req) as Record<string,unknown>;
+      if(body?.action==='preview') return sendJson(res,200,await service.previewMove(p,parse(shapes.move,body)));
+      if(body?.action==='execute') return sendJson(res,200,await service.executeMove(p,parse(shapes.executeMove,body)));
+      return sendJson(res,400,{error:'invalid transfer action'});
+    }
+    if (path === '/ui/api/deletion' && req.method === 'POST') {
+      const p = await access.sessionPrincipal(readCookie(req, SESSION_COOKIE));
+      if (!p || !req.headers.origin) return sendJson(res, 403, { error: 'browser login required' });
+      const body = await readJsonBody(req) as Record<string, unknown>;
+      if (body?.action === 'preview') return sendJson(res, 200, await service.previewDeletion(p, parse(shapes.previewDeletion, body)));
+      const { preview_id } = parse(shapes.confirmDeletion, body);
+      const review = await service.reviewDeletion(p, preview_id, typeof body.approval === 'string' ? body.approval : undefined);
+      if (body.action === 'execute') return sendJson(res, 200, await service.confirmDeletion(p, preview_id));
+      return sendJson(res, 200, review);
+    }
+    if (oauth && path === '/ui/api/oauth' && req.method === 'POST') {
+      const p = await access.sessionPrincipal(readCookie(req, SESSION_COOKIE));
+      if (!p || req.headers.origin !== oauth.issuer) return sendJson(res, 403, { error: 'login and same origin required' });
+      return oauth.consent(p, await readJsonBody(req), res);
+    }
     const method = path === '/ui/api/me' ? 'GET' : path === '/ui/api/login' || path === '/ui/api/logout' ? 'POST' : undefined;
     if (!method) return sendJson(res, 404, { error: 'not found' });
     if (req.method !== method) return sendJson(res, 405, { error: `method not allowed (use ${method})` }, { allow: method });
@@ -277,15 +360,15 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
     if (path === '/ui/api/me') {
       const principal = ui.principal ?? (await access.sessionPrincipal(sid));
       if (!principal) return sendJson(res, 401, { error: 'login required' });
-      return sendJson(res, 200, await access.me(principal));
+      return sendJson(res, 200, { ...await access.me(principal), ...(service.sourceViews && {source_views: true}) });
     }
     if (ui.principal) return sendJson(res, 404, { error: 'this UI has no login (MINIZEP_UI_GROUPS)' });
     if (path === '/ui/api/logout') {
       await access.logout(sid);
-      return sendJson(res, 200, { ok: true }, { 'set-cookie': sessionCookie('', 0) });
+      return sendJson(res, 200, { ok: true }, { 'set-cookie': sessionCookie('', 0, viaHttps(req)) });
     }
 
-    const address = req.socket.remoteAddress ?? '';
+    const address = clientAddress(req);
     const wait = ui.throttle.blockedFor(address);
     if (wait > 0) {
       return sendJson(res, 429, { error: 'too many failed logins: try again later' }, { 'retry-after': String(Math.ceil(wait / 1000)) });
@@ -296,8 +379,8 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
       ui.throttle.fail(address);
       return sendJson(res, 403, { error: 'invalid token' });
     }
-    const body = { me: await access.me(login.principal), expires_at: login.expiresAt.toISOString() };
-    return sendJson(res, 200, body, { 'set-cookie': sessionCookie(login.sid, Math.floor(ui.sessionMs / 1000)) });
+    const body = { me: { ...await access.me(login.principal), ...(service.sourceViews && {source_views: true}) }, expires_at: login.expiresAt.toISOString() };
+    return sendJson(res, 200, body, { 'set-cookie': sessionCookie(login.sid, Math.floor(ui.sessionMs / 1000), viaHttps(req)) });
   }
 
   /** No Origin header (not a browser page) and a loopback Host. */
@@ -309,7 +392,7 @@ export function createHttpApp(opts: HttpAppOptions): HttpApp {
 
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     route(req, res).catch((err) => {
-      log(`${req.method} ${req.url} failed:`, (err as Error)?.stack ?? err);
+      log(`${req.method} ${req.url?.split('?')[0]} failed:`, (err as Error)?.stack ?? err);
       if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
       else res.end();
     });
@@ -379,6 +462,26 @@ interface UiState {
   hosts: ReadonlySet<string>;
   sessionMs: number;
   throttle: LoginThrottle;
+}
+
+/**
+ * The caller of a request in an MCP session bound (or not) at initialize. The
+ * binding is the session's, as its instructions say: a request without one
+ * keeps it (403 once the token may no longer read the group), and one naming
+ * another group is refused, never switched to silently.
+ */
+function inSession(
+  p: Principal,
+  bound: string | undefined,
+): { ok: true; principal: Principal } | { ok: false; status: number; error: string } {
+  if (p.boundGroup === bound) return { ok: true, principal: p };
+  if (p.boundGroup === undefined) {
+    const kept = bindGroup(p, bound!);
+    if (kept) return { ok: true, principal: kept };
+    return { ok: false, status: 403, error: `group "${bound}" not permitted for this token` };
+  }
+  const session = bound === undefined ? 'is not bound to a group' : `is bound to group "${bound}"`;
+  return { ok: false, status: 400, error: `this session ${session}: start a new session to bind group "${p.boundGroup}"` };
 }
 
 function describe(a: AddressInfo, ui: boolean): string {

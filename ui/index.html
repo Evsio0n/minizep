@@ -253,7 +253,7 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
   background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px); background-size: 22px 22px; container-type: inline-size; }
 .graph-card.busy::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: busy 1s linear infinite; z-index: 5; }
 @keyframes busy { from { background-position: -50% 0; } to { background-position: 150% 0; } }
-.graph-host { position: absolute; inset: 0; outline: none; }
+.graph-host { touch-action: none; position: absolute; inset: 0; outline: none; }
 .graph-svg { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 .graph-svg.dragging { cursor: grabbing; }
 .graph-bg { fill: transparent; }
@@ -266,7 +266,7 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .float { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-sm); }
 .legend { max-width: 220px; }
 .legend-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 32px; padding: 0 10px; border: 0; background: transparent; cursor: pointer; font-size: 12px; font-weight: 600; }
-.legend-list { padding: 0 6px 6px; max-height: 260px; overflow: auto; }
+.legend-list { padding: 0 6px 6px; max-height: min(350px, 46vh); overflow: auto; }
 .legend-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; font-size: 12px; text-align: left; }
 .legend-item:hover { background: var(--surface-2); }
 .legend-item[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-fg); font-weight: 600; }
@@ -274,6 +274,13 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 .legend-count { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .counters { padding: 6px 10px; font-size: 12px; color: var(--text-2); display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-variant-numeric: tabular-nums; }
 .zoom { display: flex; gap: 4px; padding: 4px; }
+@media (pointer: coarse), (max-width: 680px) {
+  .graph-card .zoom .btn, .graph-card .ov-br { min-width: 44px; min-height: 44px; touch-action: manipulation; }
+  .graph-card .zoom .ico { width: 18px; height: 18px; }
+  .graph-card .ov-bl { left: 6px; bottom: 6px; }
+  .graph-card .ov-br { right: 6px; bottom: 10px; }
+}
+@container (max-width: 370px) { .zoom .fit-label { display: none; } }
 .gsearch { display: flex; flex-direction: column; gap: 6px; }
 .gs-bar { display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 4px 0 10px; color: var(--text-3); }
 .gs-bar input { flex: 1; min-width: 0; height: 30px; border: 0; background: transparent; outline: none; color: var(--text); }
@@ -527,6 +534,122 @@ dialog.dlg-xl { width: min(900px, calc(100vw - 32px)); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+:root[data-theme="light"] {
+  --surface:#fffefa;--surface-2:#f5f3ed;--surface-3:#eeeae2;--border:#e6e3d9;--border-strong:#d6d1c6;
+  --bg:#faf9f5;--text:#292b2f;--text-2:#46484a;--text-3:#73736c;--accent:#c6532d;--accent-hover:#a74725;
+  --accent-soft:#f7e6dc;--accent-fg:#a53e1c;--sel:#cf623a;--grid-dot:#e9e6dc;
+}
+:root[data-theme="dark"]{--accent:#cf603c;--accent-hover:#a84b31;--accent-soft:#402d2a;--accent-fg:#ffad89;--sel:#ff9460}
+.scope-pane{display:flex;flex-direction:column;gap:4px;min-height:0;overflow:auto;padding:0 14px 16px;background:var(--surface-2);border-right:1px solid var(--border)}
+.scope-pane>*{flex-shrink:0}
+.scope-brand{height:60px;font:700 23px Georgia,serif;letter-spacing:-.7px;display:flex;align-items:center;justify-content:space-between;padding:0 8px}
+.scope-head{display:flex;align-items:center;justify-content:space-between;padding:8px;font-size:13px;font-weight:650;color:var(--text-2)}
+.scope-project,.scope-source{color:var(--text-2);display:flex;align-items:center;gap:9px;text-decoration:none;padding:10px;border-radius:9px;cursor:pointer;font-size:14px}
+.scope-project span,.scope-source span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scope-project[aria-current=page],.scope-project:hover,.scope-source:hover{background:var(--surface);color:var(--text);box-shadow:var(--shadow-sm)}
+.scope-project[aria-current=page]{font-weight:650}
+.scope-project small,.scope-source small,.scope-legend,.scope-hint,.scope-foot{color:var(--text-3);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.scope-source small{display:block;line-height:1.55}
+.scope-source i{width:9px;height:9px;border-radius:50%}
+.scope-source input{width:15px;height:15px;accent-color:var(--accent);margin:0}
+.scope-legend,.scope-hint,.scope-foot{padding:0 8px 7px;line-height:1.7}
+.scope-foot{margin-top:auto;padding-top:24px}
+.scope-divider{height:1px;background:var(--border);margin:18px 6px 5px}
+.scope-open,.scope-close{display:none}
+.with-scope{grid-template-columns:72px 248px minmax(0,1fr)}
+.with-scope .sidebar{padding:0 7px 8px;gap:4px;background:var(--surface-2);border-right:0}
+.with-scope .sidebar>*{flex-shrink:0}
+.with-scope .sidebar .brand{height:60px;padding:0;margin:0 -7px 6px;border-bottom:1px solid var(--border)}
+.with-scope .scope-brand{margin:0 -14px 6px;padding:0 20px 0 0;border-bottom:1px solid var(--border)}
+.with-scope .scope-pane{padding-bottom:8px}
+.with-scope .sidebar [data-view=access]{margin-top:auto}
+.with-scope .side-foot{margin-top:0;height:38px;padding:0;justify-content:center}
+.with-scope .scope-foot{height:38px;display:flex;align-items:center;padding:0 8px;border-top:1px solid var(--border)}
+.with-scope .nav-item:hover{background:var(--surface)}
+.with-scope .sidebar .nav-item[aria-current=page]{background:var(--accent-soft);color:var(--accent-fg)}
+.with-scope .nav-item{flex-shrink:0}
+.with-scope .scope-project[aria-current=page]{color:var(--accent-fg)}
+@media(min-width:1040px){
+  .with-scope .sidebar{position:relative}
+  .with-scope .sidebar:after{content:"";position:absolute;right:0;top:74px;bottom:60px;border-right:1px solid var(--border)}
+  .with-scope .scope-brand{padding-left:4px}
+  .with-scope .topbar>.switcher:not(.acct){display:none}
+}
+.with-scope .brand{justify-content:center;padding:6px 0 14px}
+.with-scope .brand-name,.with-scope .side-text,.with-scope .nav-section{display:none}
+.with-scope .nav-item{flex-direction:column;justify-content:center;gap:4px;height:58px;padding:4px;font-size:11px;margin-bottom:2px}
+.with-scope .nav-label{display:block;max-width:100%;text-overflow:ellipsis;overflow:hidden}
+.with-scope .side-foot{align-items:center}
+.with-scope .topbar{height:60px}
+.with-scope .stat,.with-scope .graph-card,.with-scope .table-wrap{border-radius:14px}
+@media(max-width:1039px){
+  .with-scope{grid-template-columns:64px minmax(0,1fr)}
+  .scope-open,.scope-close{display:inline-flex}
+  .with-scope .scope-brand{padding:0 14px}
+  .with-scope .sidebar{border-right:1px solid var(--border)}
+  .scope-pane{display:none;position:fixed;top:0;bottom:0;left:64px;width:min(274px,calc(100vw - 64px));z-index:35;box-shadow:var(--shadow);background:var(--surface-2)}
+  .show-scope .scope-pane{display:flex}
+  .with-scope .topbar{padding:0 8px;gap:4px}
+  .with-scope .switcher:not(.acct){display:none}
+}
+@media(max-width:680px){
+  .with-scope .topbar .crumbs a,.with-scope .topbar .crumbs>svg,.with-scope .topbar .crumbs button{display:none}
+  .with-scope .topbar .crumbs{min-width:0}
+  .with-scope .topbar .acct .btn-label{display:none}
+  .with-scope .toolbar{gap:5px;max-height:30vh;overflow:auto}
+  .with-scope .toolbar .btn{padding:5px 7px;font-size:12px}
+  .with-scope .fchips{gap:3px}
+  .with-scope .fchip{font-size:11px;padding:4px 6px}
+}
+.scope-pane[hidden],.scope-open[hidden]{display:none!important}
+.scope-project{min-height:42px}
+.scope-source{padding:12px 8px}
+.scope-source input{cursor:pointer}
+.scope-brand{letter-spacing:-.5px}
+.with-scope .nav-item{font-size:12px}
+.with-scope .nav-item .ico{width:20px;height:20px}
+.with-scope .nav-item[aria-current=page]{font-weight:650}
+.with-scope .topbar .crumbs{font-size:15px}
+.with-scope .topbar .crumb-cur{font-size:17px}
+.with-scope .tbl td{padding:14px 12px}
+.with-scope .tbl th{padding:12px}
+.writer-mark{display:inline-block;width:8px;height:8px;margin-right:7px;border-radius:50%;vertical-align:1px}
+@media(max-width:680px) {
+  .with-scope .nav-item{font-size:11px}
+  .with-scope .nav-label{overflow:visible}
+  .with-scope .nav-item{min-height:48px;height:auto;padding:7px 0}
+  .with-scope .view{padding:10px;gap:10px}
+  .with-scope .strip-row{padding:6px;gap:6px}
+  .with-scope .strip-label{display:inline;font-size:11px}
+  .with-scope .strip-row{flex-wrap:wrap;height:auto}
+  .with-scope .toolbar{max-height:24vh}
+  .episode-cards .tbl,.episode-cards tbody{display:block;width:100%}
+  .episode-cards .tbl thead{display:none}
+  .episode-cards .tbl tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:14px 12px;border-bottom:1px solid var(--border)}
+  .episode-cards .tbl tr td{padding:0;border:0;min-width:0;overflow-wrap:anywhere}
+  .episode-cards td[data-col=select]{grid-area:1/1}
+  .episode-cards td[data-col=name]{grid-area:1/2/2/4;font-size:14px}
+  .episode-cards td[data-col=writer]{grid-area:2/2;color:var(--text-2);font-size:12px}
+  .episode-cards td[data-col=ingested]{grid-area:2/3;color:var(--text-3);font-size:11px}
+  .episode-cards td[data-col=source],.episode-cards td[data-col=desc],.episode-cards td[data-col=happened],.episode-cards td[data-col=status]{display:none}
+  .episode-cards td[data-col=status]:has(.failed,.pending){display:block;grid-area:3/2/4/4}
+  .episode-cards tr:not(:has([data-col=select])) td[data-col=name]{grid-column:1/4}
+  .episode-cards tr:not(:has([data-col=select])) td[data-col=writer]{grid-column:1/3}
+}
+@media(max-width:680px){
+  .episode-search .input[type=search]{flex-basis:100%;min-width:0}
+  .episode-search select.input{flex:1;min-width:0}
+  .episode-cards .toolbar{gap:5px}
+}
+.review-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px}
+.review-metrics button{border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text-2);text-align:left;padding:14px;cursor:pointer}
+.review-metrics strong{display:block;font-size:23px;margin-top:6px;color:var(--text)}
+.review-metrics [aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg)}
+@media(max-width:600px){.review-metrics{grid-template-columns:1fr 1fr}.review-metrics button{padding:9px}}
+.quality-folder{margin:8px 0;padding:14px;overflow-wrap:anywhere}
+.quality-folder summary{cursor:pointer}
+.quality-folder summary span{margin-left:14px}
+.quality-folder button{display:block;text-align:left;margin-top:12px;white-space:normal;overflow-wrap:anywhere}
 </style>
 <script>
 'use strict';
@@ -560,6 +683,7 @@ const S = {
   copyGroupId: 'Copy group id',
   copied: 'Copied to clipboard',
   copyFailed: 'Could not copy',
+  copyManual: (keys) => `Selected: press ${keys} to copy`,
   themeToLight: 'Switch to light theme',
   themeToDark: 'Switch to dark theme',
   connected: 'Connected',
@@ -790,9 +914,10 @@ const S = {
   addAnother: 'Add another',
   done: 'Done',
   // jobs
-  jobStatus: { queued: 'queued', running: 'running', succeeded: 'succeeded', failed: 'failed' },
+  jobStatus: { queued: 'queued', running: 'running', succeeded: 'succeeded', failed: 'failed', cancelled: 'cancelled' },
   processedToast: (n, inv) => `Processed: ${n} new fact${n === 1 ? '' : 's'}, ${inv} invalidated`,
   jobFailed: (e) => `Processing failed${e ? `: ${e}` : ''}`,
+  jobCancelled: 'Cancelled: nothing was written',
   view: 'View',
   memory: 'Memory',
   // invalidate
@@ -838,8 +963,8 @@ const S = {
   readOnlyNote: 'Read-only: your role in this group is reader.',
   noWriteTip: 'This login may not write into any group.',
   // access page
-  access: 'Access',
-  accessSub: 'Your account and its API tokens; for admins, every user with their grants and tokens.',
+  system:'System', signIn:'Sign-in', access: 'Connections',
+  accessSub: 'Manage your MCP connections, tokens and project permissions.',
   myAccount: 'My account',
   fUser: 'User',
   noAccount: 'none (a token configured on the server)',
@@ -880,6 +1005,11 @@ const S = {
   // token form and secret
   newTokenFor: (u) => `New token for ${u}`,
   fTokenName: 'Name',
+  writerLabel: 'Writing source',
+  modelLabel: 'Model label (optional)',
+  allowedSources: 'Only read these source IDs',
+  sourceHelp: 'Comma-separated IDs from your tokens. Leave empty for all sources. A restriction makes this token read-only.',
+  unknownWriter: 'Unknown source',
   tokenNamePh: 'e.g. laptop, ci-agent',
   nameRequired: 'A name is required.',
   fTokenGroups: 'Groups',
@@ -899,7 +1029,7 @@ const S = {
   copy: 'Copy',
   copiedShort: 'Copied',
   // members
-  membersSub: 'Who may read, write or manage this group. Grants by pattern (such as bob/*) reach it too; admins manage those on the Access page.',
+  membersSub: 'Invite existing users and manage their access to this project.',
   memberUserPh: 'User name',
   addMember: 'Add member',
   userRequired: 'Enter a user name.',
@@ -908,7 +1038,7 @@ const S = {
   colAdded: 'Added',
   exactGrant: 'this group',
   viaPattern: (p) => `via ${p}`,
-  patternTip: 'A grant by pattern: only an admin can change it, on the Access page.',
+  patternTip: 'A grant by pattern: only an admin can change it, in System.',
   selfNote: 'your own access',
   selfTip: 'You cannot change your own access.',
   roleFor: (x) => `Role of ${x}`,
@@ -937,16 +1067,16 @@ const S = {
   userNameHelp: '1 to 64 of a-z, 0-9, “.”, “_”, “-”, starting with a letter or digit.',
   badUserName: 'A user name is 1 to 64 of a-z, 0-9, “.”, “_”, “-”, starting with a letter or digit.',
   defaultGroupPh: 'the user name',
-  fAdmin: 'Admin: owner of every group, manages users, grants and tokens',
+  fAdmin: 'Admin: manage accounts. Project access requires explicit grants.',
   fWorkspace: 'Create workspace',
-  workspaceHelp: (n) => `Owner of ${n || '<name>'} and ${n || '<name>'}/*.`,
+  workspaceHelp: (g) => `Owner of the default group and its sub-groups: ${g || '<name>'} and ${g || '<name>'}/*. Refused when another user already has access there: then turn this off and grant a role.`,
   createUser: 'Create user',
   userCreated: (n) => `User ${n} created`,
   firstTokenLead: (n) => `The first token of ${n}, with all of the account’s rights. Hand it over through a safe channel.`,
   accountSec: 'Account',
   makeAdmin: 'Make admin',
   removeAdmin: 'Remove admin',
-  makeAdminText: (n) => `Make ${n} an admin? Admins own every group and manage all users, grants and tokens.`,
+  makeAdminText: (n) => `Make ${n} an admin? Admins manage accounts. Project access remains unchanged.`,
   removeAdminText: (n, self) => `Remove the admin rights of ${n}?${self ? ' They are yours: you lose them at once.' : ''}`,
   disableUser: 'Disable',
   disableUserTitle: 'Disable user',
@@ -956,7 +1086,7 @@ const S = {
   save: 'Save',
   groupNameRequired: 'Enter a group name.',
   grantsN: (n) => `Grants (${n})`,
-  noUserGrants: 'No grants: this user can open no group, unless an admin.',
+  noUserGrants: 'No grants: this user can open no group.',
   fPattern: 'Pattern',
   patternPh: 'group, or prefix/*',
   patternRequired: 'Enter a group name or a pattern.',
@@ -967,6 +1097,56 @@ const S = {
   grantRevoked: 'Grant revoked',
   tokensN: (n) => `Tokens (${n})`,
 };
+
+let cn = navigator.language.startsWith('zh');
+try { cn = (localStorage.getItem('mz-lang') || (cn ? 'zh' : 'en')) === 'zh'; } catch {}
+document.documentElement.lang = cn?'zh-CN':'en';
+if(cn) Object.assign(S,{
+  system:'系统管理',signIn:'登录方式',you:'你',adminBadge:'管理员',accountMenu:n=>'账号 · '+n,withToken:n=>'当前凭据 · '+n,
+  membersSub:'邀请已有账号加入项目，管理成员的访问权限。',addMember:'邀请成员',memberUserPh:'输入用户名查找账号',userRequired:'请输入用户名。',
+  exactGrant:'直接授权',viaPattern:p=>'继承自 '+p,patternTip:'继承权限需在系统管理中调整。',selfNote:'本人',selfTip:'无法修改自己的权限。',
+  revokeOwnNote:' 当前登录也会结束。',roleFor:n=>n+' 的角色',roleTip:{reader:'查看和检索项目记忆',writer:'查看、写入和修改记忆',owner:'读写记忆并管理项目成员'},
+  remove:'移除',removeMemberTitle:'移除成员',removeMemberText:(n,g)=>'从 '+g+' 移除 '+n+' 的直接授权？继承权限仍然有效。',
+  memberSet:(n,r)=>n+' 已设为'+r,memberRemoved:n=>'已移除 '+n+' 的直接授权',noMembers:'暂无成员',membersForbidden:'仅项目所有者可查看成员',
+  users:'用户管理',usersHelp:'停用账号会中止登录和 Token 访问。暂停 ZITADEL 登录仅影响单点登录。',newUser:'新建本地用户',noUsers:'暂无用户',noSuchUser:'账号不存在。',
+  colAdmin:'管理员',colDefault:'默认项目',colGrants:'项目授权',colActiveTokens:'有效凭据',disabledBadge:'已停用',activeBadge:'正常',manage:'管理',userTitle:n=>'管理用户 · '+n,createdOn:d=>'创建于 '+d,
+  userNameHelp:'1 至 64 位小写字母、数字、点、下划线或短横线，以字母或数字开头。',badUserName:'用户名格式有误。',defaultGroupPh:'默认使用用户名',
+  fAdmin:'管理员（项目权限单独授予）',fWorkspace:'创建私人工作区',workspaceHelp:g=>'拥有 '+(g||'同名项目')+' 及其子项目的管理权限。已占用的工作区不可使用。',
+  createUser:'创建用户',userCreated:n=>'已创建 '+n,firstTokenLead:n=>'这是 '+n+' 的首个完整权限凭据，请安全交付。',accountSec:'账号设置',
+  makeAdmin:'设为管理员',removeAdmin:'取消管理员',makeAdminText:n=>'将 '+n+' 设为管理员？项目权限不变。',removeAdminText:n=>'取消 '+n+' 的管理员权限？',
+  disableUser:'停用',disableUserTitle:'停用账号',enableUser:'启用',disableText:n=>'停用 '+n+' 后，所有登录和凭据将立即失效。',userUpdated:'账号已更新',
+  groupNameRequired:'请输入项目名。',grantsN:n=>'项目授权（'+n+'）',noUserGrants:'未授权任何项目。',fPattern:'授权范围',patternPh:'项目名或前缀/*',patternRequired:'请填写授权范围。',
+  addGrant:'添加授权',revokeGrant:'撤销授权',revokeGrantText:(n,g)=>'撤销 '+n+' 对 '+g+' 的授权？',grantSaved:'授权已更新',grantRevoked:'已撤销授权',tokensN:n=>'凭据（'+n+'）',
+  newTokenFor:n=>'为 '+n+' 创建 Token',moreN:n=>'另有 '+n+' 项',noGrants:'暂无授权',revokeTokenText:n=>'撤销 '+n+' 及其派生凭据？',revokeSelf:'当前登录也会结束。',
+  groups:'项目', allGroups:'全部项目', groupsSub:'按项目管理记忆、来源与访问权限。',views:{graph:'图谱',facts:'事实',entities:'实体',episodes:'记录',members:'项目成员'},
+  addMemory:'添加记忆',openGroup:'打开项目',openGroupPh:'输入项目名称…',open:'打开',switchGroup:'切换项目',selectGroup:'选择项目',copyGroupId:'复制项目 ID',
+  connected:'已连接',offline:'连接中断',reload:'重新加载',loading:'加载中…',retry:'重试',close:'关闭',cancel:'取消',none:'无',
+  validAt:'有效时间',asOf:'获知时间',now:'现在',showHistory:'显示已结束和未来的事实',resetNow:'回到现在',returnNow:'回到现在',
+  showTracks:'展开时间线',hideTracks:'收起时间线',trackValid:'事实生效时间',trackKnown:'系统获知时间',trackValidSub:'有效时间',trackKnownSub:'获知时间',
+  colGroup:'项目', colEntities:'实体',colFacts:'事实（当前 / 全部）',colEpisodes:'记录',colFailed:'失败',colLast:'最近更新',
+  statEntities:'实体',statFacts:'事实',statEpisodes:'记忆记录',statJobs:'任务',statFactsSub:(n,m)=>'当前 '+n+' · 历史 '+m,
+  statEpisodesSub:(n,m)=>'已处理 '+n+' · 等待 '+m+' · ',statFailed:n=>'失败 '+n,statJobsSub:(n,m)=>'排队 '+n+' · 运行 '+m,statsNow:'截至当前',
+  retryFailed:'重试失败记录',retryFailedN:n=>'重试失败记录 ('+n+')',graphLabel:'知识图谱',entityTypes:'实体类型',searchGraph:'搜索图谱',
+  scopeAll:'全部',scopeEntities:'实体',scopeFacts:'事实',searching:'搜索中…',noMatches:'没有匹配项',clearSearch:'清除搜索',
+  counters:(n,e,t)=>n+' 个节点 · '+e+' / '+t+' 条关系',graphAria:'知识图谱。双指缩放，单指拖动画布或节点。',zoomIn:'放大',zoomOut:'缩小',fitTip:'适应画布 (F)',fit:'适应画布',expand:'展开',collapse:'显示统计',
+  emptyNow:'此时间点没有有效事实',emptyNowText:'已结束及未来的事实已隐藏。',emptyAll:'没有可见的事实',emptyAllText:'请检查来源筛选，或添加项目记忆。',
+  clear:'清除',modeSearch:'搜索',modeAbout:'按实体',searchFactsPh:'搜索事实，留空浏览全部…',aboutPh:'输入实体名称',allRelations:'全部关系',showAllOnGraph:'在图谱中查看',
+  colFact:'事实',colRelation:'关系',colEnds:'起点 → 终点',colValidity:'有效期',colLearned:'获知时间',colScore:'相关度',filterEntities:'筛选实体…',all:'全部',
+  noEntities:'暂无实体',noEntitiesText:'当前范围内未提取到实体。',statusFilter:'状态',sourceFilter:'格式',stProcessed:'已处理',stPending:'等待中',stFailed:'失败',stForgotten:'已撤回',
+  colStatus:'状态',colName:'名称',colSource:'格式',colSourceDesc:'来源描述',colHappened:'发生时间',colIngested:'写入时间',noEpisodes:'暂无记录',noEpisodesText:'可切换来源，或检查时间范围。',
+  epStatus:{processed:'已处理',pending:'等待中',failed:'失败',forgotten:'已撤回'},panelKind:{node:'实体',edge:'事实',episode:'记录'},summary:'摘要',labels:'标签',attributes:'属性',factsTimeline:'事实时间线',
+  roles:{reader:'只读',writer:'读写',owner:'所有者'},colRole:'角色',colYourRole:'我的权限',readOnly:'只读',access:'连接管理',accessSub:'管理自己的凭据、写入来源和项目权限。',
+  myAccount:'我的账号',fUser:'用户',fLoggedInWith:'当前凭据',fDefaultGroup:'默认项目',fGrants:'授权范围',grantsHelp:'当前凭据的实际项目权限。',myTokens:'我的 Token',newToken:'新建 Token',
+  tokensHelp:'每个客户端使用独立凭据。新凭据默认为只读，授权范围不能超过当前账号。',colPrefix:'前缀',colGroups:'项目',colCreated:'创建时间',colLastUsed:'最近使用',colExpires:'到期时间',actions:'操作',
+  never:'从未',revoke:'撤销',tokenState:{active:'有效',revoked:'已撤销',expired:'已到期'},allOfAccount:'全部授权项目',roleOfAccount:'继承账号',thisLogin:'当前登录',fTokenName:'名称',writerLabel:'写入来源',
+  modelLabel:'模型标签（可选）',allowedSources:'只允许读取这些来源 ID',sourceHelp:'多个 ID 用英文逗号分隔。留空允许读取项目内所有来源。指定后仅可读取获准来源。',unknownWriter:'未知来源',
+  fTokenRole:'权限上限',fTokenGroups:'允许访问的项目',fExpires:'有效天数',optional:'可选',createToken:'创建 Token',colUser:'用户',colGrant:'授权',colAdded:'添加时间',
+  login:'登录',loginTitle:'登录 minizep',logout:'退出登录',account:'账号',tokenField:'API Token',tokenHelp:'使用管理员签发或自己创建的 Token 登录。',tokenRequired:'请输入 Token。',badToken:'Token 无效、已撤销或已过期。',loggedInAs:'当前账号',
+  fName:'名称',fSource:'原文格式',fHappened:'发生时间',fGroup:'所属项目',processBg:'后台处理',advanced:'高级设置',fIdem:'幂等键',done:'完成',addAnother:'继续添加',viewEpisode:'查看记录',contentRequired:'请输入内容。',happenedHelp:'设置事件实际发生的时间。',groupRequired:'请选择项目。',
+  tokenRoleHelp:'凭据的权限不会超过账号已有的权限。',tokenGroupsHelp:'多个项目用英文逗号分隔。',tokenGroupsPh:'例如 Atlas, SRE',expiresHelp:'留空则不设过期时间。',tokenNamePh:'例如 移动端开发',tokenCreated:'已创建 Token',revokeToken:'撤销 Token',tokenRevoked:'已撤销 Token',nameRequired:'请输入名称。',
+  truncated:'仅显示部分数据',truncatedTip:'已达到本次显示上限，请缩小筛选范围。',factCount:n=>n+' 条事实',
+  degraded:'向量服務暫不可用，僅以關鍵字搜尋',present:'至今',learned:'获知于',superseded:'更新于',save:'保存',copyId:'复制 ID',copied:'已复制',themeToDark:'切换到深色模式',themeToLight:'切换到浅色模式'
+});
 
 /* ---------------------------------------------------------------- 1. util */
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1021,6 +1201,7 @@ function sv(tag, attrs, ...kids) {
 }
 
 const ICONS = {
+  quality: [['path',{d:'M3 12h4l3-8 4 16 3-8h4'}]],
   graph: [['circle', { cx: 6, cy: 6, r: 2.5 }], ['circle', { cx: 18, cy: 8, r: 2.5 }], ['circle', { cx: 10, cy: 18, r: 2.5 }], ['path', { d: 'M8.4 6.3l7.2 1.3M6.7 8.4l2.4 7.2M11.7 16.1l4.9-6' }]],
   facts: [['path', { d: 'M9 6h11M9 12h11M9 18h11' }], ['circle', { cx: 4.5, cy: 6, r: 1.2 }], ['circle', { cx: 4.5, cy: 12, r: 1.2 }], ['circle', { cx: 4.5, cy: 18, r: 1.2 }]],
   entities: [['circle', { cx: 9, cy: 8, r: 3.5 }], ['path', { d: 'M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.6a3.5 3.5 0 0 1 0 6.8M18.3 14.9c1.7.8 2.7 2.5 3.1 5.1' }]],
@@ -1069,8 +1250,8 @@ function ms(v) {
   return Number.isNaN(t) ? null : t;
 }
 const iso = (t) => (t === null || t === undefined ? undefined : new Date(t).toISOString());
-const DAY_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-const MONTH_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' });
+const DAY_FMT = new Intl.DateTimeFormat(cn?'zh-CN':'en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const MONTH_FMT = new Intl.DateTimeFormat(cn?'zh-CN':'en-US', { month: 'short', year: 'numeric' });
 const p2 = (n) => String(n).padStart(2, '0');
 /** "Mar 1, 2024" (badges, lists) */
 const fmtDay = (t) => (t === null || t === undefined ? '' : DAY_FMT.format(t));
@@ -1103,12 +1284,13 @@ function relTime(t) {
   if (t === null || t === undefined) return '—';
   const diff = serverNow() - t;
   const a = Math.abs(diff);
-  if (a < 45e3) return 'just now';
+  if (a < 45e3) return cn?'刚刚':'just now';
   const [n, u] =
     a < 3600e3 ? [Math.round(a / 60e3), 'm'] :
     a < DAY ? [Math.round(a / 3600e3), 'h'] :
     a < 30 * DAY ? [Math.round(a / DAY), 'd'] :
     a < 365 * DAY ? [Math.round(a / (30 * DAY)), 'mo'] : [Math.round(a / (365 * DAY)), 'y'];
+  if(cn) return n+({m:'分钟',h:'小时',d:'天',mo:'个月',y:'年'})[u]+(diff<0?'后':'前');
   return diff < 0 ? `in ${n}${u}` : `${n}${u} ago`;
 }
 const ZONE = (() => {
@@ -1135,17 +1317,37 @@ const ls = {
     } catch { /* storage unavailable: fine */ }
   },
 };
-async function copyText(text) {
+/**
+ * Copies text. navigator.clipboard exists only on https and localhost; over
+ * plain http (a tailnet address) the fallback selects a hidden textarea and
+ * runs execCommand('copy'). The textarea goes into the open modal dialog when
+ * there is one: showModal() makes everything outside it inert, so a textarea
+ * in body cannot be selected and nothing was copied. When even that fails and
+ * a visible `field` holds the text, it is selected for the user to copy.
+ */
+async function copyText(text, field) {
   let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); ok = true; } catch { /* fall back below */ }
+  }
+  if (!ok) {
+    const back = document.activeElement;
+    const dialogs = document.querySelectorAll('dialog[open]');
+    const ta = h('textarea', { readonly: true, 'aria-hidden': 'true', style: { position: 'fixed', opacity: '0', top: '0', left: '-1000px' } });
+    ta.value = text;
+    (dialogs[dialogs.length - 1] || document.body).append(ta);
     try {
-      const ta = h('textarea', { style: { position: 'fixed', opacity: '0', left: '-1000px' } });
-      ta.value = text;
-      document.body.append(ta);
       ta.select();
       ok = document.execCommand('copy');
-      ta.remove();
     } catch { ok = false; }
+    ta.remove();
+    if (back && typeof back.focus === 'function') back.focus({ preventScroll: true });
+  }
+  if (!ok && field) {
+    field.focus();
+    field.select();
+    toast(S.copyManual(/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘C' : 'Ctrl+C'));
+    return false;
   }
   toast(ok ? S.copied : S.copyFailed, ok ? 'ok' : 'error');
   return ok;
@@ -1243,6 +1445,10 @@ async function api(method, path, opts = {}) {
     if (group && b.group_id === undefined) b.group_id = group;
     payload = JSON.stringify(b);
   }
+  if (state.sources !== null && group === state.group && group &&
+      (method === 'GET' || path === '/search') && !auth && !path.startsWith('/groups')) {
+    params.set('sources', state.sources);
+  }
   const qs = params.toString();
   const url = `${apiBase(auth)}${path}${qs ? `?${qs}` : ''}`;
   const headers = { accept: 'application/json' };
@@ -1302,7 +1508,6 @@ const rank = (r) => ROLE_RANK[r] || 0;
 function roleIn(group) {
   const me = session.me;
   if (!me) return undefined;
-  if (me.admin) return 'owner';
   let best = null;
   for (const g of arr(me.grants)) {
     if (!g || typeof g.pattern !== 'string' || !rank(g.role)) continue;
@@ -1312,9 +1517,9 @@ function roleIn(group) {
   return best;
 }
 /** Unknown rights keep every control, as before logins existed; the server decides anyway. */
-const canWrite = (group) => (session.me ? rank(roleIn(group)) >= ROLE_RANK.writer : true);
+const canWrite = (group) => !(state.sources !== null && group===state.group) && (session.me ? rank(roleIn(group)) >= ROLE_RANK.writer : true);
 const canManage = (group) => !!session.me && roleIn(group) === 'owner';
-const canWriteSomewhere = () => !session.me || !!session.me.admin || arr(session.me.grants).some((g) => g && rank(g.role) >= ROLE_RANK.writer);
+const canWriteSomewhere = () => !session.me || arr(session.me.grants).some((g) => g && rank(g.role) >= ROLE_RANK.writer);
 const selfName = () => (session.me && session.me.user && session.me.user.name) || null;
 /** "ana", or "token tok_…" for a token configured on the server */
 function whoLabel(me = session.me) {
@@ -1335,6 +1540,8 @@ function setMe(me) {
   updateAccount();
   updateChrome();
   if (session.running && mounted && rightsKey() !== before) {
+    state.groupsList = null;
+    renderScope();
     mountView();
     if (panelCur) syncPanel(true);
   }
@@ -1348,6 +1555,9 @@ const refreshMeSoon = debounce(refreshMe, 300);
 
 /** Everything the previous login loaded, which the next one may not see. */
 function resetSessionData() {
+  scopeVersion++;
+  lastWorkspace = null;
+  fill($('#scope'));
   state.groupsList = null;
   state.status = null;
   state.timeline = null;
@@ -1355,7 +1565,6 @@ function resetSessionData() {
   state.highlight = new Set();
   metaFor = null;
   factCache.clear();
-  rebuildLabelColors();
 }
 function lockShell(locked) {
   session.locked = locked;
@@ -1396,6 +1605,17 @@ function showLogin(note) {
   // method=post: should this handler ever not run, the token still never lands in a URL
   const form = h('form', { class: 'form', method: 'post', novalidate: true },
     field(S.tokenField, input, h('p', { class: 'help', id: 'login-help' }, S.tokenHelp)), err, submit);
+  const params = new URLSearchParams(location.search);
+  api('GET','/oidc',{auth:true,group:null,quiet:true}).then(({enabled}) => {
+    if (!enabled || !form.isConnected) return;
+    const link = '/ui/oidc/start' + (params.has('authorize') ? '?authorize='+encodeURIComponent(params.get('authorize')) : '');
+    form.prepend(h('a',{class:'btn btn-primary', href:link},cn?'使用 ZITADEL 登录':'Sign in with ZITADEL'),
+      h('span',{class:'muted small'},cn?'或使用 Token':'Or use a token'));
+    if (params.get('oidc')==='organization') showErr(cn?'当前组织尚未获准登录。':'Organization not authorized.');
+    else if (params.has('oidc')) showErr(params.get('oidc')==='unlinked' ?
+      (cn?'此身份尚未绑定有效账户。':'No active account linked.') :
+      (cn?'登录失败，请重试。':'Sign-in failed. Please retry.'));
+  }).catch(()=>{});
   const showErr = (msg) => { err.textContent = msg || ''; err.hidden = !msg; };
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -1422,6 +1642,7 @@ function showLogin(note) {
   el.replaceChildren(h('section', { class: 'login-card card', 'aria-labelledby': 'login-title' },
     h('div', { class: 'login-brand' }, h('span', { class: 'brand-mark' }, icon('graph', 16)), h('span', null, S.app)),
     h('h1', { id: 'login-title' }, S.loginTitle),
+    location.pathname==='/review/ui'?h('p',{class:'muted'},cn?'线上数据只读预览 · 使用现有 minizep Token 登录。':'Read-only live data · Sign in with your existing minizep token.'):null,
     note ? h('p', { class: 'login-note', role: 'status' }, note) : null,
     form));
   el.hidden = false;
@@ -1436,10 +1657,106 @@ function hideLogin() {
 }
 let jobsResumed = false;
 /** Mount the page for `me` (null: rights unknown), at the current hash. */
+async function reviewCleanup(input, fromMcp = false) {
+  const send = body => api('POST', '/deletion', { auth: true, group: null, quiet: true, body });
+  const r = await send(input);
+  const id = input.preview_id || r.preview_id;
+  const name = h('input', { class: 'input', autocomplete: 'off', spellcheck: 'false' });
+  const body = h('div', { class: 'form' },
+    h('strong', null, r.group_id),
+    h('p', null, cn ? '删除 '+r.delete_episodes+' 条记录，保留 '+r.retain_episodes+' 条。涉及 '+r.replace_entities+' 个实体和 '+r.replace_facts+' 条事实。' : 'Delete ' + r.delete_episodes + ' notes · Keep ' + r.retain_episodes +
+      ' · Replace ' + r.replace_entities + ' entities and ' + r.replace_facts + ' facts.'),
+    h('p', null, cn ? (r.retain_episodes?'将移除所选证据及其独有关系。保留共享事实和无关历史，无法核实来源的摘要将清空。':'永久删除项目内的记录、实体和事实。保留权限、项目设置和子项目。') : r.effect),
+    r.episode_ids ? h('details', null, h('summary', null, 'Selected IDs'), r.episode_ids.map(i => h('div', null, i))) : null,
+    field(cn?'输入完整项目 ID 确认':'Type the full project ID to confirm', name));
+  const d = openDialog({ title: cn?(fromMcp?'审核 MCP 删除请求':'确认永久删除'):fromMcp ? 'Review MCP deletion' : 'Review permanent deletion', body,
+    actions: [h('button', { class: 'btn', type: 'button', onclick: () => d.close() }, S.cancel),
+      h('button', { class: 'btn btn-danger', type: 'submit' }, cn?(fromMcp?'批准 MCP 删除':'永久删除'):fromMcp ? 'Approve for MCP' : 'Permanently delete')],
+    onSubmit: async () => {
+      if (name.value !== r.group_id) return d.setError('Project ID does not match.');
+      d.setBusy(true);
+      try {
+        await send({ action: fromMcp ? 'approve' : 'execute', preview_id: id, approval: name.value });
+        d.close();
+        if (fromMcp) toast('Approved. Return to your MCP client to finish.', 'ok');
+        else location.reload();
+      } catch (e) { d.setError(e.message); } finally { d.setBusy(false); }
+    } });
+}
+
+async function authorizeMcp(request) {
+  const consent = (action, fields = {}) => api('POST', '/oauth', {
+    auth: true, group: null, quiet: true, body: { request, action, ...fields },
+  });
+  const [app, projects, tokens] = await Promise.all([
+    consent('inspect'), api('GET', '/groups', { group: null }), api('GET', '/me/tokens', { group: null }),
+  ]);
+  const groups = new Set(projects.groups.map(g => g.group_id));
+  if (roleIn(session.me.default_group)) groups.add(session.me.default_group);
+  const group = h('select', { class: 'input' }, Array.from(groups, g => h('option', { value: g }, g)));
+  if (groups.has(session.me.default_group)) group.value = session.me.default_group;
+  const source = h('input', { class: 'input', maxlength: 80, value: app.name });
+  const model = h('input', { class: 'input', maxlength: 80 });
+  const role = roleSelect('reader', null, null, ['reader', 'writer'], 'input');
+  const reuse = h('select', { class: 'input' }, h('option', { value: '' }, (cn?'新建来源':'New source')));
+  const unique = Array.from(new Map(tokens.tokens.filter(t => t.source).map(t => [t.source.id, t])).values());
+  if (!session.me.token.groups && !session.me.token.role) {
+    for (const t of unique) reuse.append(h('option', { value: t.source.id }, t.source.label + ' · ' + t.source.id.slice(-6)));
+  }
+  reuse.onchange = () => { source.disabled = model.disabled = !!reuse.value; };
+  const choices = unique.filter(t => t.source && t.role !== 'reader').map(t => ({
+    input: h('input', { type: 'checkbox', value: t.source.id }),
+    label: [t.source.label, t.name, t.source.id.slice(-6)].filter(Boolean).join(' · '),
+  }));
+  function update() {
+    const writable = canWrite(group.value) && !choices.some(c => c.input.checked);
+    role.options[1].disabled = !writable;
+    if (!writable) role.value = 'reader';
+  }
+  group.onchange = update;
+  for (const c of choices) c.input.onchange = update;
+  update();
+  const body = h('div', { class: 'form' },
+    h('p', null, whoLabel(session.me) + ' · ' + app.redirect),
+    app.registered_locally ? h('p',{class:'help'},cn?'应用名称由客户端提供。请核对回调地址，只批准自己发起的连接。':'The client supplied this name. Check the redirect and approve only a connection you started.') : null,
+    field((cn?'项目':'Project'), group), reuse.options.length > 1 ? field((cn?'绑定来源':'Source binding'), reuse) : null, field(S.writerLabel, source), field(S.modelLabel, model),
+    field(S.fTokenRole, role),
+    choices.length ? h('div', null, h('strong', null, (cn?'仅允许读取所选来源':'Limit reading to selected sources')),
+      choices.map(c => h('label', { class: 'row' }, c.input, c.label)), h('div', { class: 'help' }, S.sourceHelp)) : null,
+    h('p', { class: 'help' }, (cn?'授权最长 7 天，可在「我的 Token」中撤销。不勾选表示允许读取全部来源。':'Access lasts up to 7 days. Revoke it in My tokens. No selection allows all project sources.')));
+  let pending = false;
+  async function decide(action) {
+    if (pending) return;
+    pending = true;
+    d.setBusy(true);
+    try {
+      const read = choices.filter(c => c.input.checked).map(c => c.input.value);
+      const fields = { group: group.value, source_label: source.value.trim(), role: role.value };
+      if (reuse.value) fields.reuse_source = reuse.value;
+      if (model.value.trim()) fields.model_label = model.value.trim();
+      if (read.length) fields.read_sources = read;
+      const result = await consent(action, action === 'approve' ? fields : {});
+      location.replace(result.redirect);
+    } catch (e) {
+      pending = false;
+      d.setBusy(false);
+      d.setError(e.message);
+    }
+  }
+  const d = openDialog({ title: (cn?'授权给 ':'Authorize ') + app.name, body, actions: [
+    h('button', { class: 'btn', type: 'button', onclick: () => decide('deny') }, S.cancel),
+    h('button', { class: 'btn btn-primary', type: 'submit' }, (cn?'允许访问':'Allow access')),
+  ], onSubmit: () => decide('approve') });
+}
+
 function startApp(me) {
   resetSessionData();
   setMe(me);
   session.running = true;
+  const request = new URLSearchParams(location.search).get('authorize');
+  const deletion = new URLSearchParams(location.search).get('deletion');
+  if (deletion) reviewCleanup({ action: 'review', preview_id: deletion }, true).catch(e => toast(e.message, 'error'));
+  else if (request) authorizeMcp(request).catch(e => toast(e.message, 'error'));
   onUrl();
   refreshStatus();
   if (!jobsResumed) {
@@ -1463,6 +1780,7 @@ async function logout() {
 function emitAccess() {
   const a = mounted && mounted.api;
   if (a && a.onAccess) a.onAccess();
+  renderScope();
 }
 
 /* ---------------------------------------------------------------- 3. temporal */
@@ -1554,6 +1872,7 @@ function knowledgeLine(f) {
  */
 const state = {
   view: 'groups',
+  sources: null,
   group: null,
   at: null,
   asOf: null,
@@ -1598,9 +1917,11 @@ function setState(patch, how = 'replace') {
   return changed;
 }
 function buildHash(s) {
+  if (s.view === 'system') return '#/system';
   if (s.view === 'access') return '#/access';
   if (s.view === 'groups' || !s.group) return '#/';
   const p = new URLSearchParams();
+  if (s.sources != null && isDataView(s.view)) p.set('sources',s.sources);
   if (s.at !== null) p.set('at', new Date(s.at).toISOString());
   if (s.asOf !== null) p.set('as_of', new Date(s.asOf).toISOString());
   if (s.history) p.set('history', '1');
@@ -1655,30 +1976,37 @@ let metaFor = null;
 /** Views other than Graph fetch the timeline and labels once per group. */
 async function ensureGroupMeta() {
   const g = state.group;
+  const sources = state.sources;
   if (!g || metaFor === g) return;
   metaFor = g;
   if (state.view === 'graph') return; // the graph fetch brings them
   try {
     const r = await api('GET', '/graph', { query: { limit: 1 }, quiet: true });
-    if (state.group === g) applyGroupMeta(r);
+    if (state.group === g && state.sources === sources) applyGroupMeta(r);
   } catch { /* the time strip works without change points */ }
 }
 
-/* label -> color, stable per group: "Entity" first, the rest alphabetically */
-let labelIndex = new Map([['Entity', 0]]);
-function rebuildLabelColors() {
-  labelIndex = new Map([['Entity', 0]]);
-  const others = [...new Set(arr(state.labels).map((l) => l.label))].filter((l) => l !== 'Entity').sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  others.forEach((l, i) => labelIndex.set(l, 1 + (i % 13)));
-}
+// Pin common types to the same palette slots across projects and filters.
+const entityTypes = new Map(Object.entries({
+  Entity:'实体',Product:'产品',Concept:'概念',Project:'项目',Job:'任务',Event:'事件',
+  Organization:'组织',Role:'角色',Person:'人物',Host:'主机',Location:'地点',Preference:'偏好',
+  Database:'数据库',Component:'组件',
+}));
+const typeName = label => cn ? entityTypes.get(label) ?? label : label;
+const labelIndex = new Map([...entityTypes.keys()].map((key,i)=>[key,i]));
 function labelColor(label) {
   const l = label || 'Entity';
-  if (!labelIndex.has(l)) labelIndex.set(l, 1 + ((labelIndex.size - 1) % 13));
+  if (!labelIndex.has(l)) {
+    let hash=0;
+    for (const ch of l) hash=(hash*31+ch.codePointAt(0))>>>0;
+    return 'var(--lc-'+(1+hash%13)+')';
+  }
   return `var(--lc-${labelIndex.get(l)})`;
 }
 
 /* ---------------------------------------------------------------- 5. router */
-const VIEW_NAMES = ['graph', 'facts', 'entities', 'episodes'];
+S.views.quality=cn?'记忆质量':'Quality';
+const VIEW_NAMES = ['graph', 'facts', 'entities', 'episodes','quality'];
 /** the views inside a group: the data views (with the time control), and its members (owners) */
 const GROUP_VIEWS = [...VIEW_NAMES, 'members'];
 const isDataView = (view = state.view) => VIEW_NAMES.includes(view);
@@ -1692,7 +2020,8 @@ function parseHash(hash = location.hash) {
   const qi = raw.indexOf('?');
   const path = qi < 0 ? raw : raw.slice(0, qi);
   const p = new URLSearchParams(qi < 0 ? '' : raw.slice(qi + 1));
-  const base = { at: ms(p.get('at')), asOf: ms(p.get('as_of')), history: /^(1|true)$/.test(p.get('history') || '') };
+  const base = { sources: null, at: ms(p.get('at')), asOf: ms(p.get('as_of')), history: /^(1|true)$/.test(p.get('history') || '') };
+  if (/^\/system\/?$/.test(path)) return {view:session.me?.admin?'system':'groups',group:null,...base,sel:null,q:'',mode:''};
   if (/^\/access\/?$/.test(path)) return { view: 'access', group: null, ...base, sel: null, q: '', mode: '' };
   const m = /^\/g\/([^/]+)(?:\/([a-z]+))?\/?$/.exec(path);
   if (!m) return { view: 'groups', group: null, ...base, sel: null, q: '', mode: '' };
@@ -1702,6 +2031,7 @@ function parseHash(hash = location.hash) {
     view: GROUP_VIEWS.includes(m[2]) ? m[2] : 'graph',
     group,
     ...base,
+    sources: !session.me?.preview && session.me?.source_views && isDataView(m[2]) ? p.get('sources') : null,
     sel: parseSel(p.get('sel')),
     q: p.get('q') || '',
     mode: p.get('mode') === 'about' ? 'about' : '',
@@ -1710,29 +2040,35 @@ function parseHash(hash = location.hash) {
 /** Navigates (a new history entry). Keeps the time control; resets sel, q and mode unless given. */
 function go(view, group = state.group, extra = {}) {
   replaceUrlSoon.cancel();
-  const next = { ...state, view, group, sel: null, q: '', mode: '', ...extra };
-  if (view === 'groups' || view === 'access') next.group = null;
+  const next = { ...state, view, group, sources: group===state.group ? state.sources : null, sel: null, q: '', mode: '', ...extra };
+  if (view === 'groups' || view === 'access' || view === 'system') next.group = null;
   const hash = buildHash(next);
   if (location.hash === hash) onUrl();
   else location.hash = hash;
 }
 function hrefFor(view, group = state.group) {
-  return buildHash({ ...state, view, group, sel: null, q: '', mode: '' });
+  return buildHash({ ...state, view, group, sources: group===state.group ? state.sources : null, sel: null, q: '', mode: '' });
 }
 let mounted = null; // {view, group, api}
 function onUrl() {
   replaceUrlSoon.cancel();
   if (!session.running) return; // before /me, or behind the login: the hash is read once logged in
   const r = parseHash();
-  if (r.group !== state.group) {
+  if (!session.me?.source_views && session.me?.token?.source?.read && r.group && r.view !== 'episodes') {
+    r.view = 'episodes';
+    r.sel = null;
+  }
+  const scopeChanged = r.group !== state.group || r.sources !== state.sources;
+  if (r.view !== state.view || scopeChanged) $('.shell').classList.remove('show-scope');
+  if (scopeChanged) {
+    closePanelUi();
     state.timeline = null;
     state.labels = null;
     state.highlight = new Set();
     metaFor = null;
     factCache.clear();
-    rebuildLabelColors();
   }
-  const routeChanged = !mounted || r.view !== mounted.view || r.group !== mounted.group;
+  const routeChanged = scopeChanged || !mounted || r.view !== mounted.view || r.group !== mounted.group;
   const changed = new Set();
   for (const k of Object.keys(r)) {
     if (!sameVal(state[k], r[k])) {
@@ -1740,12 +2076,17 @@ function onUrl() {
       changed.add(k);
     }
   }
+  if (state.group && isDataView()) {
+    lastWorkspace = { group:state.group, view:state.view, sources:state.sources,
+      at:state.at, asOf:state.asOf, history:state.history };
+  }
   const canon = buildHash(state);
   if (canon !== location.hash && !(canon === '#/' && (location.hash === '' || location.hash === '#'))) {
     try { history.replaceState(null, '', canon); } catch { /* ignore */ }
   }
   updateChrome();
   if (routeChanged) {
+    renderScope(state.groupsList);
     mountView();
     updateStrip();
     syncPanel();
@@ -1761,9 +2102,9 @@ function mountView() {
   root.className = 'view';
   root.scrollTop = 0;
   mounted = { view: state.view, group: state.group, api: {} };
-  const factory = state.view === 'groups' ? GroupsView : state.view === 'access' ? AccessView : VIEWS[state.view];
+  const factory = state.view === 'groups' ? GroupsView : ['access','system'].includes(state.view) ? AccessView : VIEWS[state.view];
   mounted.api = factory(root) || {};
-  if (state.group && isDataView()) ensureGroupMeta();
+  if (state.group && state.view!=='quality' && isDataView() && (session.me?.source_views || !session.me?.token?.source?.read)) ensureGroupMeta();
 }
 const refetchSoon = debounce(() => {
   const a = mounted && mounted.api;
@@ -1780,7 +2121,6 @@ subscribe((changed) => {
   }
   if (changed.has('timeline')) drawTracks();
   if (changed.has('labels')) {
-    rebuildLabelColors();
     if (a.onMeta) a.onMeta();
   }
   if (changed.has('sel')) {
@@ -1817,10 +2157,17 @@ function toast(msg, kind = 'info', action = null) {
 
 /* small building blocks */
 function pill(text, cls = '', title) { return h('span', { class: `pill ${cls}`, title }, text); }
-function relPill(relation) { return pill(relation || '?', 'rel', relation || undefined); }
-function labelPill(label) { return h('span', { class: 'pill label-pill', style: { '--c': labelColor(label) } }, label); }
+const relationNames = new Map(Object.entries({
+  INCLUDES:'包含',SCHEDULES:'安排',COORDINATED_BY:'协调人',REQUIRES_ROLE:'所需角色',OWNED_BY:'负责团队',
+  TAKES_PLACE_IN:'地点',LED_BY:'主持人',COVERS:'涉及',PREFERS:'偏好',CALLS:'调用',RUNS_ON:'运行于',
+  FOLLOWS:'遵循',TRIGGERS:'触发',TESTS:'验证',PERFORMED_BY:'执行人',USES:'使用',DEPENDS_ON:'依赖',
+  STORES_IN:'存储于',HAS:'拥有',SUPPORTS:'支持',WORKS_AT:'就职于',MEMBER_OF:'隶属',
+}));
+const relationName = rel => cn ? relationNames.get(rel) ?? rel : rel;
+function relPill(relation) { return pill(relationName(relation) || '?', 'rel', relation || undefined); }
+function labelPill(label) { return h('span', { class: 'pill label-pill', title:label, style: { '--c': labelColor(label) } }, typeName(label)); }
 function labelChip(label) {
-  return h('span', { class: 'chip' }, h('span', { class: 'dot', style: { background: labelColor(label) } }), label);
+  return h('span', { class: 'chip' }, h('span', { class: 'dot', style: { background: labelColor(label) } }), typeName(label));
 }
 function statusDot(status) {
   const s = status || 'processed';
@@ -1916,11 +2263,61 @@ function statCard(title, value, sub, action = null) {
     h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-sub' }, sub));
 }
 
-/* table with a sticky header, client-side sorting and keyboard-activatable rows */
-function dataTable({ columns, rows, onRow, sort, rowClass, label, empty }) {
+/** Makes `els` the children of `parent`, in order, moving as few nodes as it can. */
+function placeChildren(parent, els) {
+  const keep = new Set(els);
+  for (const c of [...parent.children]) if (!keep.has(c)) c.remove();
+  let cur = parent.firstElementChild;
+  for (const el of els) {
+    if (cur === el) cur = cur.nextElementSibling;
+    else parent.insertBefore(el, cur);
+  }
+}
+
+/*
+ * Table with a sticky header, client-side sorting and keyboard-activatable rows.
+ * With `rowKey` and `rowSig` the element's update(rows) keeps the <tr> of
+ * every row whose signature is unchanged: a refresh only builds new and changed rows.
+ */
+function dataTable({ columns, rows, onRow, sort, rowClass, label, empty, rowKey, rowSig }) {
   let sortKey = sort ? sort.key : null;
   let dir = sort ? sort.dir : 'asc';
   const wrap = h('div', { class: 'table-wrap' });
+  const cache = new Map(); // row key -> { sig, tr, used }
+  let table = null;
+  let headSig = '';
+  function buildRow(r) {
+    const tr = h('tr', { tabindex: onRow ? '0' : null, class: rowClass ? rowClass(r) : null },
+      columns.map((c) => h('td', { class: c.cls, 'data-col':c.key }, c.render ? c.render(r) : r[c.key])));
+    tr._row = r;
+    if (onRow) {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target instanceof Element && ev.target.closest('button, a, input, select, summary')) return;
+        onRow(tr._row, tr);
+      });
+      tr.addEventListener('keydown', (ev) => {
+        if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === tr) {
+          ev.preventDefault();
+          onRow(tr._row, tr);
+        }
+      });
+    }
+    return tr;
+  }
+  function rowEl(r) {
+    if (!rowKey) return buildRow(r);
+    const key = rowKey(r);
+    const sig = rowSig(r);
+    const c = cache.get(key);
+    if (c && !c.used && c.sig === sig) {
+      c.used = true;
+      c.tr._row = r;
+      return c.tr;
+    }
+    const tr = buildRow(r);
+    if (!c || !c.used) cache.set(key, { sig, tr, used: true });
+    return tr;
+  }
   function draw() {
     const col = columns.find((c) => c.key === sortKey && c.sortValue);
     let list = rows;
@@ -1948,27 +2345,31 @@ function dataTable({ columns, rows, onRow, sort, rowClass, label, empty }) {
         },
       }, c.label, c.key === sortKey ? icon(dir === 'asc' ? 'chevUp' : 'chevDown', 12) : null)
       : c.label))));
-    const body = h('tbody', null, list.map((r) => {
-      const tr = h('tr', { tabindex: onRow ? '0' : null, class: rowClass ? rowClass(r) : null },
-        columns.map((c) => h('td', { class: c.cls }, c.render ? c.render(r) : r[c.key])));
-      if (onRow) {
-        tr.addEventListener('click', (ev) => {
-          if (ev.target instanceof Element && ev.target.closest('button, a, input, select, summary')) return;
-          onRow(r, tr);
-        });
-        tr.addEventListener('keydown', (ev) => {
-          if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === tr) {
-            ev.preventDefault();
-            onRow(r, tr);
-          }
-        });
-      }
-      return tr;
-    }));
-    wrap.replaceChildren(h('table', { class: 'tbl', 'aria-label': label }, head, body));
-    if (!list.length && empty) wrap.append(empty);
+    const trs = list.map(rowEl);
+    for (const [k, c] of cache) {
+      if (c.used) c.used = false;
+      else cache.delete(k);
+    }
+    const hs = `${sortKey}|${dir}`;
+    if (!table || !rowKey) {
+      table = h('table', { class: 'tbl', 'aria-label': label }, head, h('tbody', null, trs));
+      wrap.replaceChildren(table);
+    } else {
+      // keep the rows that stayed, in place: only new, changed and reordered ones touch the DOM
+      if (hs !== headSig) table.tHead.replaceWith(head);
+      placeChildren(table.tBodies[0], trs);
+    }
+    headSig = hs;
+    if (empty) {
+      if (!list.length) wrap.append(empty);
+      else empty.remove();
+    }
   }
   draw();
+  wrap.update = (next) => {
+    rows = next;
+    draw();
+  };
   return wrap;
 }
 
@@ -1995,6 +2396,7 @@ function openDialog({ title, body, actions = [], onSubmit, onClose, wide = false
     dlg.remove();
     if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') prevFocus.focus({ preventScroll: true });
     if (onClose) onClose();
+    setTimeout(flushDeferred, 0); // refreshes held back while it was open
   });
   dlg.showModal();
   function close() { if (dlg.open) dlg.close(); }
@@ -2048,7 +2450,7 @@ function showSecretIn(d, title, secret, lead) {
   out.addEventListener('focus', () => out.select());
   const copy = h('button', { class: 'btn', type: 'button' }, icon('copy'), S.copy);
   copy.addEventListener('click', async () => {
-    if (await copyText(secret)) fill(copy, icon('check'), S.copiedShort);
+    if (await copyText(secret, out)) fill(copy, icon('check'), S.copiedShort);
   });
   d.setOnSubmit(null); // Enter in the field must not run the form that made the token again
   d.setTitle(title);
@@ -2297,7 +2699,7 @@ function drawTracks() {
 function updateStrip() {
   const p = strip.parts;
   if (!p) return;
-  const inGroup = !!state.group && isDataView();
+  const inGroup = !!state.group && isDataView() && state.view!=='quality';
   $('#strip').hidden = !inGroup;
   const label = (v) => (v === null ? S.now : fmtInstant(v));
   p.atBtn.replaceChildren(label(state.at), icon('chevDown', 12));
@@ -2323,11 +2725,120 @@ function updateStrip() {
 }
 
 /* ---- shell: sidebar, top bar, status, theme ---- */
+const writerColor = label => /claude/i.test(label)?'#d5673f':/codex/i.test(label)?'#328068':'#6276ab';
+let scopeVersion = 0;
+let lastWorkspace = null;
+// Management routes have no group of their own. Keep the last project as a
+// navigation target without applying its filters to account or member APIs.
+function workspace() {
+  const known = arr(state.groupsList?.groups);
+  const valid = id => id && roleIn(id) && (!known.length || known.some(row => row.group_id === id));
+  const group = state.group || (valid(lastWorkspace?.group) && lastWorkspace.group) ||
+    (valid(session.me?.default_group) && session.me.default_group) || known[0]?.group_id;
+  if (group && lastWorkspace?.group === group)
+    return isDataView() ? { ...lastWorkspace, at:state.at, asOf:state.asOf, history:state.history } : lastWorkspace;
+  return { group, view:'graph', sources:null, at:null, asOf:null, history:false };
+}
+function workspaceHref(view, group) {
+  const context = workspace();
+  return buildHash({ ...context, view, group, sources:group===context.group ? context.sources : null });
+}
+function switchSources(ids) {
+  const context = workspace();
+  go(context.view, context.group, { ...context, sources:ids === null ? null : ids.sort().join(',') });
+}
+async function renderScope(cached) {
+  const pane = $('#scope');
+  const seq = ++scopeVersion;
+  const enabled = !!session.me?.source_views;
+  $('.shell').classList.toggle('with-scope', enabled);
+  pane.hidden = !enabled;
+  if (tb.scope) { tb.scope.hidden = !enabled; tb.scope.title = S.groups+' · '+S.writerLabel; }
+  if (!enabled) return;
+  const close = () => $('.shell').classList.remove('show-scope');
+  if (!pane.children.length) fill(pane, h('p', { class: 'muted' }, S.loading));
+  try {
+    // GroupsView already loads the same rows; it calls us again on success.
+    if (!cached && state.view==='groups' && !pane.querySelector('.scope-brand')) return;
+    const r = cached || await api('GET','/groups',{ group:null, quiet:true });
+    if (seq !== scopeVersion) return;
+    state.groupsList = r;
+    const context = workspace();
+    const group = context.group;
+    updateChrome();
+    const rows = arr(r.groups).sort((a,b) => a.group_id.localeCompare(b.group_id));
+    const current = rows.find(row => row.group_id === group);
+    const signature = JSON.stringify([state.view,group, context.sources, rows.map(x=>[x.group_id,x.episodes,x.sources,x.unknown_source,x.forgotten_episodes])]);
+    if (pane.dataset.signature===signature && pane.querySelector('.scope-brand')) return;
+    const scroll = pane.scrollTop;
+    pane.dataset.signature = signature;
+    const writers = arr(current?.sources);
+    const all = context.sources === null;
+    const active = all ? writers.map(w => w.id) : context.sources.split(',').filter(Boolean);
+    const totals = new Map();
+    for (const row of rows) for (const w of arr(row.sources)) totals.set(w.id,(totals.get(w.id)||0)+w.count);
+    const heading = (text, control) => h('div',{class:'scope-head'},text,control);
+    const add = h('a',{class:'icon-btn',href:'#/',title:S.groups,onclick:close},icon('chevRight',16));
+    const reset = h('button',{class:'link small',type:'button',disabled:!group,onclick:()=>switchSources(null)},cn?'全部来源': 'All sources');
+    const ids = new Set(rows.map(g=>g.group_id));
+    const children = new Map();
+    for (const row of rows) {
+      let parent = row.group_id;
+      do { parent = parent.includes('/') ? parent.slice(0,parent.lastIndexOf('/')) : ''; } while (parent && !ids.has(parent));
+      if (!children.has(parent)) children.set(parent,[]);
+      children.get(parent).push(row);
+    }
+    function tree(parent, depth) {
+      return (children.get(parent)||[]).map(row=>{
+        const name = row.group_id;
+        const link = h('a',{class:'scope-project',href:workspaceHref(state.view==='members' && canManage(name)?'members':context.view,name),onclick:close,
+          'aria-current':name===group?'page':'false',title:name,style:{'padding-left':(10+depth*13)+'px'}},
+          icon('groups',15), h('span',null,parent?name.slice(parent.length+1):name),h('small',null,row.episodes));
+        return [link,tree(name,depth+1)];
+      });
+    }
+    const choices = writers.map(w => {
+      const chosen = active.includes(w.id);
+      const check = h('input',{type:'checkbox',checked:chosen,onchange:()=>{
+        const next = new Set(active);
+        if (check.checked) next.add(w.id); else next.delete(w.id);
+        switchSources([...next]);
+      }});
+      const color = writerColor(w.label);
+      const label = writers.some(x=>x.id!==w.id && x.label===w.label)?w.label+' · '+w.id.slice(-5):w.label;
+      return h('label',{class:'scope-source',title:w.id},check,h('i',{style:{background:color}}),
+        h('span',null,label,w.model?h('small',null,w.model):null),h('small',null,w.count+' / '+totals.get(w.id)));
+    });
+    const filterHint = all ? (cn?'当前显示所有可读记录':'All readable notes') :
+      !active.length ? (cn?'未选择来源，结果为空':'No sources selected') :
+      (cn?'使用所选来源重建的只读视图':'Read-only view of selected sources');
+    fill(pane, h('div',{class:'scope-brand'},'minizep',h('button',{class:'icon-btn scope-close',onclick:close,'aria-label':S.close},icon('x'))),
+      heading(cn?'项目':'Projects',add),tree('',0),['members','access','system'].includes(state.view)?null:[h('div',{class:'scope-divider'}),
+      heading(S.writerLabel,session.me.preview?null:reset),
+      session.me.preview ? h('div',{class:'scope-hint'},cn?'线上只读预览。旧数据没有写入方标记，可在记忆质量页检查记录。':'Read-only preview. Inspect unattributed records under Quality.') :
+        h('div',{class:'scope-legend'},cn?'记录数 · 当前项目 / 全部项目':'Notes · project / all projects'),
+      choices,
+      current?.unknown_source ? h('div',{class:'scope-hint'},
+        h('strong',null,cn?'未知来源 · '+current.unknown_source:current.unknown_source+' unattributed'),
+        h('div',null,cn?'没有写入方信息，仅在「全部来源」中可见。':'Only visible under All sources.')) : null,
+      current?.forgotten_episodes ? h('div',{class:'scope-hint'},cn?'另有 '+current.forgotten_episodes+' 条已撤回记录':current.forgotten_episodes+' forgotten notes') : null,
+      h('div',{class:'scope-hint'},filterHint),
+      !all || session.me.token?.source?.read ? h('div',{class:'scope-hint'}, cn?'按原文独立抽取，不含全组手动修正。':'Derived from notes, without group-level corrections.') : null,
+      h('div',{class:'scope-foot'},h('span',null,cn?'筛选不改变 Token 权限':'Filters do not change permissions'))]);
+    pane.scrollTop = scroll;
+  } catch(e) {
+    if (seq===scopeVersion) fill(pane,errorState(e,renderScope));
+  }
+}
+
 const nav = {};
 function buildSidebar() {
   const el = $('#sidebar');
-  const item = (view, iconName, label) => h('a', { class: 'nav-item', href: '#/', title: label, dataset: { view } }, icon(iconName, 18), h('span', { class: 'nav-label' }, label));
+  const item = (view, iconName, label) => h('a', { class: 'nav-item', href: '#/', title: label, 'aria-label':label, dataset: { view } }, icon(iconName, 18), h('span', { class: 'nav-label' }, label));
   nav.all = item('groups', 'groups', S.allGroups);
+  nav.system = item('system','shield',S.system);
+  nav.system.href='#/system';
+  nav.system.hidden=true;
   nav.access = item('access', 'key', S.access);
   nav.access.setAttribute('href', '#/access');
   nav.access.hidden = true;
@@ -2342,13 +2853,19 @@ function buildSidebar() {
   nav.status = h('div', { class: 'side-status' }, nav.statusDot, nav.statusText);
   el.append(
     h('a', { class: 'brand', href: '#/', 'aria-label': `${S.app}: ${S.allGroups}` }, h('span', { class: 'brand-mark' }, icon('graph', 16)), h('span', { class: 'brand-name' }, S.app)),
-    nav.all, nav.access, nav.groupBox,
+    nav.all, nav.groupBox, nav.access, nav.system,
     h('div', { class: 'side-foot' }, nav.status, nav.jobsText));
 }
 function updateNavHrefs() {
   if (!nav.items) return;
   nav.all.setAttribute('href', '#/');
-  for (const a of [...nav.items, nav.members]) a.setAttribute('href', state.group ? hrefFor(a.dataset.view) : '#/');
+  const context = session.me?.source_views ? workspace() : null;
+  const group = context ? context.group : state.group;
+  for (const a of [...nav.items, nav.members]) {
+    const href = session.me?.source_views ? workspaceHref(a.dataset.view, group) : hrefFor(a.dataset.view);
+    a.setAttribute('href', group ? href : '#/');
+  }
+  if (context) for (const link of $('#scope').querySelectorAll('.scope-project')) link.href = workspaceHref(context.view,link.title);
 }
 const tb = {};
 function buildTopbar() {
@@ -2360,23 +2877,34 @@ function buildTopbar() {
   tb.theme = h('button', { class: 'btn btn-ghost btn-icon', type: 'button', onclick: toggleTheme });
   tb.acctBtn = h('button', { class: 'btn btn-ghost', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': 'false', onclick: () => toggleAccountMenu() });
   tb.acct = h('div', { class: 'switcher acct', hidden: true }, tb.acctBtn);
-  el.append(tb.crumbs, tb.switcher, tb.add, tb.theme, tb.acct);
+  tb.scope = h('button', { class:'btn btn-ghost scope-open', type:'button', title:S.writerLabel,
+    onclick:()=>$('.shell').classList.toggle('show-scope') },icon('groups',18),cn?'筛选':'Filter');
+  const lang = h('button',{class:'btn btn-ghost',type:'button',title:'中文 / English',onclick:()=>{
+    localStorage.setItem('mz-lang',cn?'en':'zh'); location.reload();
+  }},cn?'EN':'中文');
+  tb.readBadge=badge(cn?'线上只读':'Live · Read only','amber-o');
+  el.append(tb.scope, tb.crumbs, tb.switcher, tb.readBadge, tb.add, lang, tb.theme, tb.acct);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape') $('.shell').classList.remove('show-scope');});
   updateThemeButton();
 }
 function updateChrome() {
   const inGroup = !!state.group && state.view !== 'groups' && state.view !== 'access';
+  const onSystem=state.view==='system';
   const onAccess = state.view === 'access';
   const role = inGroup ? roleIn(state.group) : undefined;
   if (nav.items) {
-    nav.groupBox.hidden = !inGroup;
+    const target = session.me?.source_views ? workspace().group : state.group;
+    nav.groupBox.hidden = !target;
     nav.section.textContent = state.group || '';
     nav.section.title = state.group || '';
-    nav.all.setAttribute('aria-current', inGroup || onAccess ? 'false' : 'page');
-    nav.access.hidden = !(session.mode === 'login' && session.me);
+    nav.all.setAttribute('aria-current', inGroup || onAccess || onSystem ? 'false' : 'page');
+    nav.access.hidden = session.me?.preview || !(session.mode === 'login' && session.me);
+    nav.system.hidden=!session.me?.admin;
+    nav.system.setAttribute('aria-current',onSystem?'page':'false');
     nav.access.setAttribute('aria-current', onAccess ? 'page' : 'false');
     for (const a of nav.items) a.setAttribute('aria-current', inGroup && a.dataset.view === state.view ? 'page' : 'false');
     // owners and admins manage who may use the group
-    nav.members.hidden = !(inGroup && canManage(state.group));
+    nav.members.hidden = !(target && canManage(target));
     nav.members.setAttribute('aria-current', inGroup && state.view === 'members' ? 'page' : 'false');
     updateNavHrefs();
   }
@@ -2385,16 +2913,18 @@ function updateChrome() {
       ? [h('a', { href: '#/' }, S.groups), icon('chevRight', 14), h('span', { class: 'crumb-cur', title: state.group }, state.group),
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': S.copyGroupId, title: S.copyGroupId, onclick: () => copyText(state.group) }, icon('copy', 14)),
         role === 'reader' ? h('span', { class: 'badge b-slate', title: S.readOnlyTip }, icon('lock', 11), S.readOnly) : null]
-      : [h('span', { class: 'crumb-cur' }, onAccess ? S.access : S.groups)]);
+      : [h('span', { class: 'crumb-cur' }, onSystem ? S.system : onAccess ? S.access : S.groups)]);
     tb.switchBtn.replaceChildren(icon('groups'), h('span', { class: 'switcher-name' }, inGroup ? state.group : S.selectGroup), icon('chevDown', 14));
     tb.switchBtn.setAttribute('aria-label', `${S.switchGroup}${inGroup ? `: ${state.group}` : ''}`);
     // a reader cannot add memories here; elsewhere the dialog lets them pick a group they may write
     const writable = inGroup ? canWrite(state.group) : canWriteSomewhere();
+    tb.add.hidden=!!session.me?.preview || onSystem || onAccess || state.view==='members';
+    tb.readBadge.hidden=!session.me?.preview;
     tb.add.disabled = !writable;
     if (writable) tb.add.removeAttribute('title');
     else tb.add.title = inGroup ? S.readOnlyTip : S.noWriteTip;
   }
-  document.title = inGroup ? `${state.group} · ${S.views[state.view]} · ${S.app}` : `${onAccess ? S.access : S.groups} · ${S.app}`;
+  document.title = inGroup ? `${state.group} · ${S.views[state.view]} · ${S.app}` : `${onSystem ? S.system : onAccess ? S.access : S.groups} · ${S.app}`;
 }
 /** The account button of the top bar: who is logged in, admin or not; hidden without a login. */
 function updateAccount() {
@@ -2402,7 +2932,7 @@ function updateAccount() {
   const me = session.me;
   const show = session.mode === 'login' && !!me && !session.locked;
   tb.acct.hidden = !show;
-  if (nav.access) nav.access.hidden = !show;
+  if (nav.access) nav.access.hidden = !show || !!me?.preview;
   if (!show) return closeAccountMenu();
   const who = whoLabel(me);
   tb.acctBtn.replaceChildren(icon('user'),
@@ -2439,7 +2969,7 @@ function toggleAccountMenu() {
       h('span', { class: 'row' }, h('strong', { class: 'grow', title: whoLabel(me) }, whoLabel(me)), me.admin ? badge(S.adminBadge, 'accent') : null),
       h('span', { class: 'muted small', title: tok.id || null }, me.user ? S.withToken(tok.name || S.unnamed) : S.envTokenShort)),
     h('div', { class: 'menu-list', role: 'menu', 'aria-label': S.account },
-      item('key', S.access, () => go('access')),
+      me.preview ? null : item('key', S.access, () => go('access')),
       item('logout', S.logout, logout)));
   acctMenu.addEventListener('keydown', (ev) => {
     const items = [...acctMenu.querySelectorAll('.menu-item')];
@@ -2460,7 +2990,7 @@ function effectiveDark() {
   return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
 }
 function initTheme() {
-  const t = ls.get('theme', null);
+  const t = ls.get('theme', ['8787','18788','18789','18790','18791'].includes(location.port) ? 'light' : (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
   if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
 }
 function toggleTheme() {
@@ -2542,9 +3072,12 @@ async function refreshStatus() {
     const s = await api('GET', '/status', { group: null, quiet: true });
     if (seq !== statusSeq) return;
     state.status = s;
-    nav.statusDot.className = 'sdot ok';
-    nav.statusText.textContent = S.connected;
-    nav.status.title = S.statusTip(s);
+    const signal = s.embedding?.state;
+    const labels = cn ? {unknown:'尚未請求向量',stale:'向量狀態待確認',ok:'最近向量請求成功',degraded:'最近向量請求失敗'} :
+      {unknown:'No embedding request yet',stale:'Embedding status stale',ok:'Last embedding request succeeded',degraded:'Last embedding request failed'};
+    nav.statusDot.className = 'sdot ' + (signal==='degraded'?'bad':'ok');
+    nav.statusText.textContent = signal==='degraded'?labels.degraded:S.connected;
+    nav.status.title = [S.statusTip(s),labels[signal],s.retry_interval_ms===0?(cn?'自動重試已關閉':'Automatic retries disabled'):''].filter(Boolean).join(' · ');
     const jobs = ((s.jobs && s.jobs.queued) || 0) + ((s.jobs && s.jobs.running) || 0);
     nav.jobsText.hidden = !jobs;
     nav.jobsText.textContent = S.jobsRunning(jobs);
@@ -2583,25 +3116,34 @@ const G = {
   COLLIDE_PAD: 8, COLLIDE_K: 0.7,
   RADIAL_R: 100, RADIAL_K: 0.1,
   DECAY: 0.4, ALPHA_DECAY: 0.985, ALPHA_MIN: 0.01, WARM_ALPHA: 0.3, DRAG_ALPHA: 0.1,
-  ANCHOR_K: 0.35, // warm restarts hold surviving nodes near where they were
+  REST_MAX_PX: 0.5, REST_MEAN_PX: 0.1, REST_TICKS: 8, // nothing moves visibly any more: the layout stops
   PAIR_GAP: 28,
   OVERLAY_TOP: 44, OVERLAY_BOTTOM: 36, // px of the card covered by the search bar / zoom buttons
   ZOOM_MIN: 0.1, ZOOM_MAX: 4, ZOOM_INIT: 0.8,
   NODE_LABELS_MAX: 150, EDGE_LABELS_MAX: 120, LABEL_ZOOM: 1.2,
-  SYNC_TICKS_ABOVE: 300, SYNC_TICKS: 150, SYNC_BUDGET_MS: 120, // the warm-up never holds the first paint longer
+  // a big first layout warms up out of sight, in slices short enough not to block input
+  SYNC_TICKS_ABOVE: 300, SYNC_TICKS: 150, SYNC_SLICE_MS: 20, SYNC_MAX_MS: 400,
+  FRESH_TICKS: 40, FRESH_BUDGET_MS: 6, // newcomers to a laid-out graph get a head start before they fade in
 };
-const PILL_FONT = () => `600 9px ${getComputedStyle(document.body).fontFamily}`;
-const SUB_FONT = () => `500 8px ${getComputedStyle(document.body).fontFamily}`;
+let bodyFont = '';
+const fontFamily = () => bodyFont || (bodyFont = getComputedStyle(document.body).fontFamily); // read once: it never changes
+const PILL_FONT = () => `600 9px ${fontFamily()}`;
+const SUB_FONT = () => `500 8px ${fontFamily()}`;
 const r1 = (v) => Math.round(v * 10) / 10;
 const nodeRadius = (degree) => Math.min(18, 6 + 2 * Math.sqrt(Math.max(0, degree || 0)));
 
-/** Plain velocity-Verlet force simulation (O(n²) repulsion; fine up to ~600 nodes). */
+/**
+ * Plain velocity-Verlet force simulation (O(n²) repulsion; fine up to ~600 nodes).
+ * Only `free` nodes move (null: all of them), so a data refresh lets newcomers and
+ * nodes whose springs changed find their place while the rest stay where they are.
+ */
 class Sim {
   constructor() {
     this.nodes = [];
     this.links = [];
     this.alpha = 0;
-    this.anchored = false;
+    this.free = null;
+    this.calm = 0;
   }
   set(nodes, links) {
     this.nodes = nodes;
@@ -2612,28 +3154,96 @@ class Sim {
       count.set(l.t, (count.get(l.t) || 0) + 1);
     }
     for (const l of links) l.bias = count.get(l.s) / (count.get(l.s) + count.get(l.t));
+    const alive = new Set(nodes);
+    this.setFree(this.free && this.free.filter((p) => alive.has(p)));
+  }
+  /** The nodes that move from now on (null: every node); the others hold still. */
+  setFree(list) {
+    this.free = list;
+    for (const p of this.nodes) {
+      p.pin = !!list;
+      p.vx = 0;
+      p.vy = 0;
+    }
+    if (list) for (const p of list) p.pin = false;
+    this.calm = 0;
+  }
+  /** Heat up to at least `alpha`, and start counting quiet ticks afresh. */
+  wake(alpha) {
+    this.alpha = Math.max(this.alpha, alpha);
+    this.calm = 0;
   }
   get running() { return this.alpha >= G.ALPHA_MIN; }
-  tick() {
+  /** Nothing has moved more than a fraction of a screen pixel for a few ticks. */
+  get resting() { return this.calm >= G.REST_TICKS; }
+  /** One step; `k` (the zoom) turns world units into screen pixels for the rest test. */
+  tick(k = 1) {
     const a = this.alpha;
     const nodes = this.nodes;
-    const n = nodes.length;
+    const movers = this.free || nodes;
     // link springs
     for (const l of this.links) {
       const s = l.s;
       const t = l.t;
+      if (s.pin && t.pin) continue;
       let dx = t.x + t.vx - s.x - s.vx;
       let dy = t.y + t.vy - s.y - s.vy;
       const d = Math.sqrt(dx * dx + dy * dy) || 1e-6;
-      const k = ((d - G.LINK_DIST) / d) * a * G.LINK_K;
-      dx *= k;
-      dy *= k;
-      t.vx -= dx * l.bias;
-      t.vy -= dy * l.bias;
-      s.vx += dx * (1 - l.bias);
-      s.vy += dy * (1 - l.bias);
+      const f = ((d - G.LINK_DIST) / d) * a * G.LINK_K;
+      dx *= f;
+      dy *= f;
+      if (!t.pin) {
+        t.vx -= dx * l.bias;
+        t.vy -= dy * l.bias;
+      }
+      if (!s.pin) {
+        s.vx += dx * (1 - l.bias);
+        s.vy += dy * (1 - l.bias);
+      }
     }
-    // repulsion between every pair, and collision
+    // repulsion and collision: every pair, or (a few movers) each mover against every node
+    const all = movers.length * 2 > nodes.length;
+    if (all) this.pairs(a);
+    else this.against(movers, a);
+    for (const p of movers) {
+      // gentle pull to the centre
+      p.vx -= p.x * G.CENTER_K * a;
+      p.vy -= p.y * G.CENTER_K * a;
+      // isolated nodes settle on a ring
+      if (p.isolated) {
+        const d = Math.sqrt(p.x * p.x + p.y * p.y) || 1e-6;
+        const f = ((G.RADIAL_R - d) / d) * G.RADIAL_K * a;
+        p.vx += p.x * f;
+        p.vy += p.y * f;
+      }
+    }
+    let sum = 0;
+    let max = 0;
+    for (const p of movers) {
+      if (p.fx !== null) {
+        p.x = p.fx;
+        p.y = p.fy;
+        p.vx = 0;
+        p.vy = 0;
+        continue;
+      }
+      p.vx *= 1 - G.DECAY;
+      p.vy *= 1 - G.DECAY;
+      p.x += p.vx;
+      p.y += p.vy;
+      const m = Math.abs(p.vx) + Math.abs(p.vy);
+      sum += m;
+      if (m > max) max = m;
+    }
+    // nodes that hold still keep no velocity (the springs read it)
+    if (all && this.free) for (const p of nodes) if (p.pin) { p.vx = 0; p.vy = 0; }
+    this.calm = max * k < G.REST_MAX_PX && (sum / Math.max(1, movers.length)) * k < G.REST_MEAN_PX ? this.calm + 1 : 0;
+    this.alpha *= G.ALPHA_DECAY;
+  }
+  /** Every pair once. */
+  pairs(a) {
+    const nodes = this.nodes;
+    const n = nodes.length;
     for (let i = 0; i < n; i++) {
       const p = nodes[i];
       for (let j = i + 1; j < n; j++) {
@@ -2664,36 +3274,35 @@ class Sim {
         }
       }
     }
-    for (const p of nodes) {
-      // gentle pull to the centre
-      p.vx -= p.x * G.CENTER_K * a;
-      p.vy -= p.y * G.CENTER_K * a;
-      // isolated nodes settle on a ring
-      if (p.isolated) {
-        const d = Math.sqrt(p.x * p.x + p.y * p.y) || 1e-6;
-        const k = ((G.RADIAL_R - d) / d) * G.RADIAL_K * a;
-        p.vx += p.x * k;
-        p.vy += p.y * k;
-      }
-      if (this.anchored && p.ax !== null && p.ax !== undefined) {
-        p.vx += (p.ax - p.x) * G.ANCHOR_K;
-        p.vy += (p.ay - p.y) * G.ANCHOR_K;
+  }
+  /** A few movers against every node, exactly; a mover takes the whole push from a node that holds still. */
+  against(movers, a) {
+    const nodes = this.nodes;
+    for (const p of movers) {
+      for (const q of nodes) {
+        if (q === p) continue;
+        let dx = q.x - p.x;
+        let dy = q.y - p.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 === 0) {
+          dx = (Math.random() - 0.5) * 1e-3;
+          dy = (Math.random() - 0.5) * 1e-3;
+          d2 = dx * dx + dy * dy;
+        }
+        if (d2 < G.MAX_D2) {
+          const w = (G.CHARGE * a) / Math.max(d2, G.MIN_D2);
+          p.vx += dx * w;
+          p.vy += dy * w;
+        }
+        const rr = p.r + q.r + G.COLLIDE_PAD;
+        if (d2 < rr * rr) {
+          const d = Math.sqrt(d2);
+          const l = ((rr - d) / d) * G.COLLIDE_K * (q.pin ? 1 : 0.5);
+          p.vx -= dx * l;
+          p.vy -= dy * l;
+        }
       }
     }
-    for (const p of nodes) {
-      if (p.fx !== null) {
-        p.x = p.fx;
-        p.y = p.fy;
-        p.vx = 0;
-        p.vy = 0;
-        continue;
-      }
-      p.vx *= 1 - G.DECAY;
-      p.vy *= 1 - G.DECAY;
-      p.x += p.vx;
-      p.y += p.vy;
-    }
-    this.alpha *= G.ALPHA_DECAY;
   }
 }
 
@@ -2724,8 +3333,14 @@ class GraphView {
     this.pendingFocus = null; // a selection restored from the URL, framed instead of that fit
     this.anim = 0;
     this.drag = null;
+    this.touches = new Map();
     this.destroyed = false;
     this.history = false;
+    this.warmLeft = 0; // ticks of a first layout still to run out of sight
+    this.warmTimer = 0;
+    this.hitSkips = 0;
+    this.nlAuto = false; // node / edge labels hidden (many of them, zoomed out)
+    this.elAuto = false;
 
     this.svg = sv('svg', { class: 'graph-svg', role: 'img', 'aria-label': S.graphAria });
     const defs = sv('defs');
@@ -2747,6 +3362,7 @@ class GraphView {
     host.append(this.svg, this.tip);
 
     this.measure();
+    fontFamily(); // read while style is clean (measure just flushed it), not amid the first data's new elements
     this.tx = this.w / 2;
     this.ty = this.hgt / 2;
     this.applyTransform();
@@ -2808,21 +3424,26 @@ class GraphView {
         this.edges.delete(id);
       }
     }
+    // a big first layout is built and warmed up off the document, then shown at once
+    const warm = first && incoming.size > G.SYNC_TICKS_ABOVE ? G.SYNC_TICKS : 0;
+    if (warm) this.vp.remove();
     const box = this.bbox([...this.nodes.values()]);
     const fresh = [];
     const entering = [];
+    // a first layout fades in as a whole, later newcomers one by one
+    const enter = first ? '' : ' entering';
     // nodes
     for (const [id, d] of incoming) {
       let n = this.nodes.get(id);
       if (!n) {
-        n = { uuid: id, x: NaN, y: NaN, vx: 0, vy: 0, fx: null, fy: null, ax: null, ay: null };
-        n.g = sv('g', { class: 'gnode gfade entering', 'data-node': id }, n.c = sv('circle'));
-        n.lab = sv('text', { class: 'nlabel gfade entering' });
+        n = { uuid: id, x: NaN, y: NaN, vx: 0, vy: 0, fx: null, fy: null, pin: false };
+        n.g = sv('g', { class: `gnode gfade${enter}`, 'data-node': id }, n.c = sv('circle'));
+        n.lab = sv('text', { class: `nlabel gfade${enter}` });
         this.gNodes.append(n.g);
         this.gLabels.append(n.lab);
         this.nodes.set(id, n);
         fresh.push(n);
-        entering.push(n.g, n.lab);
+        if (!first) entering.push(n.g, n.lab);
       }
       n.data = d;
       n.label = d.label || primaryLabel(d.labels);
@@ -2830,8 +3451,9 @@ class GraphView {
       n.r = nodeRadius(n.degree);
       n.isolated = !deg.get(id);
       n.hollow = this.history && !activeDeg.get(id);
-      n.c.setAttribute('r', n.r);
-      n.g.style.color = labelColor(n.label);
+      if (n.cr !== n.r) { n.cr = n.r; n.c.setAttribute('r', n.r); }
+      const color = labelColor(n.label);
+      if (n.color !== color) { n.color = color; n.g.style.color = color; }
       n.g.classList.toggle('hollow', n.hollow);
       n.lab.classList.toggle('hollow', n.hollow);
       const name = String(d.name ?? shortId(id));
@@ -2842,14 +3464,14 @@ class GraphView {
       let e = this.edges.get(d.uuid);
       if (!e) {
         e = { uuid: d.uuid, pillKey: '' };
-        e.path = sv('path', { class: 'edge gfade entering' });
+        e.path = sv('path', { class: `edge gfade${enter}` });
         e.hit = sv('path', { class: 'edge-hit', 'data-edge': d.uuid });
-        e.pill = sv('g', { class: 'epill gfade entering', 'data-edge': d.uuid });
+        e.pill = sv('g', { class: `epill gfade${enter}`, 'data-edge': d.uuid });
         this.gEdges.append(e.path);
         this.gHits.append(e.hit);
         this.gPills.append(e.pill);
         this.edges.set(d.uuid, e);
-        entering.push(e.path, e.pill);
+        if (!first) entering.push(e.path, e.pill);
       }
       e.data = d;
       e.s = this.nodes.get(d.source_uuid);
@@ -2888,33 +3510,64 @@ class GraphView {
     if (first && !this.nodes.size) {
       this.sim.alpha = 0; // nothing to lay out; the next non-empty data is a first layout again
     } else if (first) {
-      this.sim.alpha = 1;
-      this.sim.anchored = false;
-      if (this.nodes.size > G.SYNC_TICKS_ABOVE) {
-        const t0 = performance.now();
-        for (let i = 0; i < G.SYNC_TICKS && performance.now() - t0 < G.SYNC_BUDGET_MS; i++) this.sim.tick();
-      }
+      this.sim.setFree(null);
+      this.sim.wake(1);
     } else if (moved.size) {
-      // warm restart: every node keeps x/y/vx/vy. Nodes whose springs changed
-      // (and new ones) move to their partners; the rest are held near their
-      // spot, unless the first layout is still running or they were still
-      // on their way from the previous restart
-      const settling = this.sim.running;
-      const hold = this.sim.anchored || !settling;
-      for (const n of this.nodes.values()) {
-        const free = !hold || moved.has(n) || (settling && n.ax === null);
-        if (free) { n.ax = null; n.ay = null; } else { n.ax = n.x; n.ay = n.y; }
+      if (this.sim.running && !this.sim.free) {
+        this.sim.wake(G.WARM_ALPHA); // the first layout (or a drag) is still going: newcomers join it
+      } else {
+        // warm restart: everything stays where it is except newcomers and nodes whose
+        // springs changed (and those still on their way from the previous restart).
+        // Newcomers first get a head start while they are invisible, the rest holding still
+        const free = new Set(moved);
+        if (this.sim.running && this.sim.free) for (const n of this.sim.free) if (this.nodes.get(n.uuid) === n) free.add(n);
+        if (fresh.length) {
+          this.sim.setFree(fresh);
+          this.sim.wake(G.WARM_ALPHA);
+          const t0 = performance.now();
+          for (let i = 0; i < G.FRESH_TICKS && !this.sim.resting && performance.now() - t0 < G.FRESH_BUDGET_MS; i++) this.sim.tick(this.k);
+        }
+        this.sim.setFree([...free]);
+        this.sim.wake(G.WARM_ALPHA);
       }
-      this.sim.anchored = hold;
-      this.sim.alpha = Math.max(this.sim.alpha, G.WARM_ALPHA);
     }
     this.applyFocus();
     this.applyTransform();
-    this.render();
-    if (entering.length) {
-      void this.svg.getBoundingClientRect(); // commit opacity 0 so the fade-in transitions
-      requestAnimationFrame(() => { for (const el of entering) el.classList.remove('entering'); });
+    if (warm) {
+      // its first ticks run in short slices, before anything is drawn
+      this.warmLeft = warm;
+      this.warmStart = performance.now();
+      clearTimeout(this.warmTimer);
+      this.warmTimer = setTimeout(() => this.warmStep(), 0);
+    } else this.render(true);
+    if (first && this.nodes.size) {
+      this.svg.classList.add('gfade', 'entering');
+      if (!warm) this.reveal([this.svg]);
     }
+    if (entering.length) this.reveal(entering);
+    this.start();
+  }
+  /** Fades elements in: they are drawn once transparent, then lose `entering`. */
+  reveal(els) {
+    requestAnimationFrame(() => requestAnimationFrame(() => { for (const el of els) el.classList.remove('entering'); }));
+  }
+  /** The first ticks of a big first layout, in slices that leave the main thread free in between. */
+  warmStep() {
+    this.warmTimer = 0;
+    if (this.destroyed || !this.warmLeft) return;
+    const t0 = performance.now();
+    while (this.warmLeft > 0 && performance.now() - t0 < G.SYNC_SLICE_MS) {
+      this.sim.tick(this.k);
+      this.warmLeft--;
+    }
+    if (this.warmLeft > 0 && !this.sim.resting && performance.now() - this.warmStart < G.SYNC_MAX_MS) {
+      this.warmTimer = setTimeout(() => this.warmStep(), 0);
+      return;
+    }
+    this.warmLeft = 0;
+    this.render(true);
+    this.svg.append(this.vp);
+    this.reveal([this.svg]);
     this.start();
   }
   /** New nodes: at the mean of placed neighbours plus jitter, else inside the current bounding box. */
@@ -2994,7 +3647,7 @@ class GraphView {
   }
   buildPill(e) {
     const d = e.data;
-    const rel = String(d.relation || '?');
+    const rel = String(relationName(d.relation) || '?');
     const valid = ms(d.valid_at);
     const sub = e.state === 'future' && valid !== null ? S.edgeFrom(fmtMonth(valid))
       : e.state === 'ended' && e.endsAt !== null ? S.edgeUntil(fmtMonth(e.endsAt)) : '';
@@ -3084,31 +3737,74 @@ class GraphView {
       ly: my + ny * e.off,
     };
   }
-  render() {
+  /**
+   * Writes positions into the SVG: only what moved since the last write (to 0.1
+   * units), labels hidden at this zoom only once they show, and the invisible
+   * edge hit areas every 20th frame of a whole-graph layout and when it stops.
+   * `all` also recomputes edges whose ends did not move (radii or offsets changed).
+   */
+  render(all = false) {
+    const showNL = !this.nlAuto;
+    const showEL = !this.elAuto;
+    const hits = !this.sim.running || !!this.sim.free || ++this.hitSkips % 20 === 0;
     for (const n of this.nodes.values()) {
-      n.g.setAttribute('transform', `translate(${r1(n.x)},${r1(n.y)})`);
-      n.lab.setAttribute('x', r1(n.x + n.r + 5));
-      n.lab.setAttribute('y', r1(n.y + 4));
+      const x = r1(n.x);
+      const y = r1(n.y);
+      n.moved = x !== n.wx || y !== n.wy;
+      if (n.moved) {
+        n.wx = x;
+        n.wy = y;
+        n.g.setAttribute('transform', `translate(${x},${y})`);
+      }
+      if (n.moved || all) n.labStale = true;
+      if (n.labStale && (showNL || n.labHl)) this.placeLabel(n);
     }
     for (const e of this.edges.values()) {
-      const g = this.geom(e);
-      e.path.setAttribute('d', g.d);
-      e.hit.setAttribute('d', g.d);
-      e.pill.setAttribute('transform', `translate(${r1(g.lx)},${r1(g.ly)})`);
+      if (all || e.s.moved || e.t.moved) {
+        const g = this.geom(e);
+        if (g.d !== e.wd) {
+          e.wd = g.d;
+          e.path.setAttribute('d', g.d);
+        }
+        e.pt = `translate(${r1(g.lx)},${r1(g.ly)})`;
+      }
+      if (e.pt !== e.wpt && (showEL || e.pillHl)) this.placePill(e);
+      if (hits && e.hd !== e.wd) {
+        e.hd = e.wd;
+        e.hit.setAttribute('d', e.wd);
+      }
     }
+  }
+  placeLabel(n) {
+    n.labStale = false;
+    const x = r1(n.x + n.r + 5);
+    const y = r1(n.y + 4);
+    if (x !== n.lx) { n.lx = x; n.lab.setAttribute('x', x); }
+    if (y !== n.ly) { n.ly = y; n.lab.setAttribute('y', y); }
+  }
+  placePill(e) {
+    e.wpt = e.pt;
+    e.pill.setAttribute('transform', e.pt);
+  }
+  /** Labels that moved while hidden, now that they show (zoomed in, highlighted). */
+  showLabels() {
+    const showNL = !this.nlAuto;
+    const showEL = !this.elAuto;
+    for (const n of this.nodes.values()) if (n.labStale && (showNL || n.labHl)) this.placeLabel(n);
+    for (const e of this.edges.values()) if (e.pt && e.pt !== e.wpt && (showEL || e.pillHl)) this.placePill(e);
   }
   start() {
     if (!this.raf && !this.destroyed) this.raf = requestAnimationFrame(this.frame);
   }
   frame() {
     this.raf = 0;
-    if (this.destroyed) return;
+    if (this.destroyed || this.warmLeft) return;
     const dragging = !!(this.drag && this.drag.kind === 'node' && this.drag.moved);
     if (!this.sim.running && !dragging) return;
-    this.sim.tick();
-    this.render();
+    this.sim.tick(this.k);
+    if (this.sim.resting && !dragging) this.sim.alpha = 0; // nothing moves visibly any more
+    this.render(!this.sim.running); // the last frame also puts edges whose ends crept < 0.1 exactly in place
     if (!this.fitted && (this.sim.alpha < 0.05 || !this.sim.running) && !this.drag) this.settleView();
-    if (!this.sim.running) this.sim.anchored = false;
     this.start();
   }
   /** Once the first layout has settled: frame the restored selection, or fit everything. */
@@ -3213,34 +3909,44 @@ class GraphView {
     }
     for (const n of this.nodes.values()) {
       const inF = !fn || fn.has(n.uuid);
+      n.labHl = !!fn && inF;
       n.g.classList.toggle('dim', !inF);
       n.lab.classList.toggle('dim', !inF);
-      n.lab.classList.toggle('hl', !!fn && inF);
+      n.lab.classList.toggle('hl', n.labHl);
       n.g.classList.toggle('sel', selNodes.has(n.uuid));
     }
     for (const e of this.edges.values()) {
       const inF = !fe || fe.has(e.uuid);
+      e.pillHl = !!fe && inF;
       e.path.classList.toggle('dim', !inF);
       e.pill.classList.toggle('dim', !inF);
-      e.pill.classList.toggle('hl', !!fe && inF);
+      e.pill.classList.toggle('hl', e.pillHl);
       const isSel = e === selEdge;
       e.path.classList.toggle('selected', isSel);
       e.pill.classList.toggle('selected', isSel);
-      e.path.setAttribute('marker-end', `url(#${this.markerId(isSel ? 'sel' : e.state)})`);
+      const marker = `url(#${this.markerId(isSel ? 'sel' : e.state)})`;
+      if (e.marker !== marker) { e.marker = marker; e.path.setAttribute('marker-end', marker); }
     }
     if (selEdge) {
       // draw the selected edge above its neighbours
       this.gEdges.append(selEdge.path);
       this.gPills.append(selEdge.pill);
     }
+    this.showLabels();
   }
 
   /* ---- view transform ---- */
   applyTransform() {
     this.vp.setAttribute('transform', `translate(${r1(this.tx)},${r1(this.ty)}) scale(${Math.round(this.k * 1000) / 1000})`);
     const zoomed = this.k >= G.LABEL_ZOOM;
-    this.svg.classList.toggle('nl-auto', this.nodes.size > G.NODE_LABELS_MAX && !zoomed);
-    this.svg.classList.toggle('el-auto', this.edges.size > G.EDGE_LABELS_MAX && !zoomed);
+    const nl = this.nodes.size > G.NODE_LABELS_MAX && !zoomed;
+    const el = this.edges.size > G.EDGE_LABELS_MAX && !zoomed;
+    const shown = (this.nlAuto && !nl) || (this.elAuto && !el);
+    this.nlAuto = nl;
+    this.elAuto = el;
+    this.svg.classList.toggle('nl-auto', nl);
+    this.svg.classList.toggle('el-auto', el);
+    if (shown) this.showLabels();
   }
   /** Width of the graph hidden behind the open detail panel. */
   rightInset() {
@@ -3277,7 +3983,7 @@ class GraphView {
     };
     this.anim = requestAnimationFrame(step);
   }
-  fit(ids = null, pad = 40, maxK = 1.2) {
+  fit(ids = null, pad = 40, maxK = 1.75) {
     const list = ids ? ids.map((id) => this.nodes.get(id)).filter(Boolean) : [...this.nodes.values()];
     const b = this.bbox(list);
     const availW = Math.max(120, this.w - this.rightInset());
@@ -3327,6 +4033,9 @@ class GraphView {
     svg.addEventListener('pointermove', (ev) => this.onMove(ev));
     svg.addEventListener('pointerup', (ev) => this.onUp(ev));
     svg.addEventListener('pointercancel', (ev) => this.onUp(ev));
+    svg.addEventListener('lostpointercapture', (ev) => {
+      if (ev.target === svg && this.touches.has(ev.pointerId)) this.onUp(ev);
+    });
     svg.addEventListener('pointerleave', () => { if (!this.drag) this.hideTip(); });
     svg.addEventListener('wheel', (ev) => {
       ev.preventDefault();
@@ -3354,8 +4063,35 @@ class GraphView {
     const r = this.svg.getBoundingClientRect();
     return { x: (ev.clientX - r.left - this.tx) / this.k, y: (ev.clientY - r.top - this.ty) / this.k };
   }
+  touchPair() {
+    const [a, b] = this.touches.values();
+    const r = this.svg.getBoundingClientRect();
+    return { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top,
+      distance: Math.max(4, Math.hypot(b.x - a.x, b.y - a.y)) };
+  }
+  // Rebase on finger changes so lifting one finger continues panning without a tap.
+  beginPinch() {
+    const { x, y, distance } = this.touchPair();
+    if (this.drag?.kind === 'node') this.drag.n.fx = this.drag.n.fy = null;
+    this.drag = { kind: 'pinch', moved: true, distance, scale: this.k,
+      wx: (x - this.tx) / this.k, wy: (y - this.ty) / this.k };
+    pointerBusy = true;
+    this.userMoved();
+    this.svg.classList.add('dragging');
+    this.hideTip();
+  }
   onDown(ev) {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || (this.touches.size && ev.pointerType !== 'touch')) return;
+    if (ev.pointerType === 'touch') {
+      this.touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (this.touches.size > 1) {
+        try { this.svg.setPointerCapture(ev.pointerId); } catch { /* implicit capture */ }
+        cancelAnimationFrame(this.anim);
+        this.beginPinch();
+        ev.preventDefault();
+        return;
+      }
+    }
     cancelAnimationFrame(this.anim);
     const t = ev.target instanceof Element ? ev.target : null;
     const nodeEl = t && t.closest('[data-node]');
@@ -3374,17 +4110,27 @@ class GraphView {
   }
   onMove(ev) {
     const d = this.drag;
+    if (this.touches.size) {
+      const point = this.touches.get(ev.pointerId);
+      if (!point) return;
+      point.x = ev.clientX;
+      point.y = ev.clientY;
+      if (d?.kind === 'pinch') {
+        const { x, y, distance } = this.touchPair();
+        const k = clamp(d.scale * distance / d.distance, G.ZOOM_MIN, G.ZOOM_MAX);
+        this.transformTo(k, x - d.wx * k, y - d.wy * k, false);
+        return;
+      }
+    }
     if (!d) { this.hover(ev); return; }
     const dx = ev.clientX - d.sx;
     const dy = ev.clientY - d.sy;
     if (!d.moved) {
       if (Math.abs(dx) + Math.abs(dy) < 4) return;
       d.moved = true;
+      pointerBusy = true;
       this.svg.classList.add('dragging');
-      if (d.kind === 'node') {
-        this.sim.anchored = false;
-        for (const n of this.nodes.values()) { n.ax = null; n.ay = null; }
-      }
+      if (d.kind === 'node') this.sim.setFree(null); // the whole graph follows a dragged node
     }
     if (d.kind === 'pan') {
       this.userMoved();
@@ -3397,21 +4143,34 @@ class GraphView {
       d.n.fy = p.y;
       d.n.x = p.x;
       d.n.y = p.y;
-      if (this.sim.alpha < G.DRAG_ALPHA) this.sim.alpha = G.DRAG_ALPHA;
+      this.sim.wake(G.DRAG_ALPHA);
       this.start();
     }
   }
   onUp(ev) {
     const d = this.drag;
+    if (this.touches.size || ev.pointerType === 'touch') {
+      if (!this.touches.delete(ev.pointerId)) return;
+      if (this.touches.size >= 2) return this.beginPinch();
+      if (this.touches.size === 1) {
+        const [point] = this.touches.values();
+        this.drag = { kind: 'pan', moved: true, sx: point.x, sy: point.y, tx: this.tx, ty: this.ty };
+        return;
+      }
+    }
     this.drag = null;
     this.svg.classList.remove('dragging');
     try { this.svg.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
     if (!d) return;
+    if (d.moved) {
+      pointerBusy = false;
+      setTimeout(flushDeferred, 0); // a data refresh that waited for the drag
+    }
     if (d.kind === 'node') {
       d.n.fx = null;
       d.n.fy = null;
       if (d.moved) {
-        this.sim.alpha = Math.max(this.sim.alpha, G.DRAG_ALPHA);
+        this.sim.wake(G.DRAG_ALPHA);
         this.start();
       } else if (ev.type === 'pointerup' && this.on.node) this.on.node(d.n.uuid);
       return;
@@ -3426,7 +4185,7 @@ class GraphView {
     const edgeEl = !nodeEl && t && t.closest('[data-edge]');
     if (nodeEl) {
       const n = this.nodes.get(nodeEl.getAttribute('data-node'));
-      if (n) return this.showTip(ev, [h('div', null, h('strong', null, String(n.data.name ?? ''))), h('div', { class: 'tip-sub' }, n.label)]);
+      if (n) return this.showTip(ev, [h('div', null, h('strong', null, String(n.data.name ?? ''))), h('div', { class: 'tip-sub' }, typeName(n.label))]);
     } else if (edgeEl) {
       const e = this.edges.get(edgeEl.getAttribute('data-edge'));
       if (e) return this.showTip(ev, [h('div', null, String(e.data.fact ?? '')), h('div', { class: 'tip-sub' }, `${e.data.relation ?? ''} · ${e.state}`)]);
@@ -3447,6 +4206,9 @@ class GraphView {
   hideTip() { this.tip.hidden = true; }
   destroy() {
     this.destroyed = true;
+    this.touches.clear();
+    if (this.drag && this.drag.moved) pointerBusy = false;
+    clearTimeout(this.warmTimer);
     cancelAnimationFrame(this.raf);
     cancelAnimationFrame(this.anim);
     if (this.ro) this.ro.disconnect();
@@ -3462,15 +4224,56 @@ class GraphView {
  * onHighlight, onData (default reload), fit, focusSearch, focusNode.
  */
 
+/*
+ * Background refreshes (a job finished, another client wrote) wait while the user
+ * is busy: a dialog is open, a drag is going on, or they are typing. The last one
+ * per key runs once they are done.
+ */
+let pointerBusy = false;
+let lastInputAt = -Infinity;
+document.addEventListener('input', () => { lastInputAt = performance.now(); }, true);
+const deferred = new Map();
+let deferTimer = 0;
+function userBusy() {
+  if (pointerBusy || document.querySelector('dialog[open]')) return true;
+  return isTyping(document.activeElement) && performance.now() - lastInputAt < 1500;
+}
+function whenIdle(key, fn) {
+  if (!userBusy()) {
+    deferred.delete(key);
+    fn();
+    return;
+  }
+  deferred.set(key, fn);
+  if (!deferTimer) deferTimer = setTimeout(flushDeferred, 500);
+}
+function flushDeferred() {
+  clearTimeout(deferTimer);
+  deferTimer = 0;
+  if (!deferred.size) return;
+  if (userBusy()) {
+    deferTimer = setTimeout(flushDeferred, 500);
+    return;
+  }
+  const fns = [...deferred.values()];
+  deferred.clear();
+  for (const fn of fns) {
+    try { fn(); } catch (e) { console.error(e); }
+  }
+}
+
 /** After a memory was processed or a fact corrected: refresh what is on screen. */
 function emitData(group) {
-  const a = mounted && mounted.api;
-  if (a && (group === undefined || group === state.group || state.view === 'groups')) {
-    if (a.onData) a.onData();
-    else if (a.reload) a.reload();
-  }
-  if (panelCur && (group === undefined || group === state.group)) syncPanel(true);
+  renderScope();
   if (group !== undefined && group !== state.group) state.groupsList = null;
+  whenIdle(`data:${group}`, () => {
+    const a = mounted && mounted.api;
+    if (a && (group === undefined || group === state.group || state.view === 'groups')) {
+      if (a.onData) a.onData();
+      else if (a.reload) a.reload();
+    }
+    if (panelCur && (group === undefined || group === state.group)) syncPanel(true);
+  });
   refreshStatus();
 }
 async function retryFailed(btn) {
@@ -3486,10 +4289,76 @@ async function retryFailed(btn) {
 }
 
 /* ---- 8.1 groups list -------------------------------------------------- */
+// Per-project and per-credential preferences. Never send a token secret.
+const searchZH = typeof cn !== 'undefined' ? cn : navigator.language.startsWith('zh');
+const modeText = searchZH ? {
+  label: '搜索模式', inherit:'继承', balanced:'平衡', recall:'高召回', default:'旧版',
+  server:'服务器',project:'项目',token:'Token', current:'目前 Token 的搜索模式',
+  help:'Token 设置优先。选择「继承」跟随项目设置。高召回会找回更多相似内容，请核对引用。',
+  saved:'搜索模式已保存',
+} : {
+  label:'Search mode',inherit:'Inherit',balanced:'Balanced',recall:'Recall',default:'Legacy',
+  server:'Server',project:'Project',token:'Token',current:'Search mode for this token',
+  help:'Token settings override project settings. Inherit follows the project. Recall may surface loosely related results. Check the evidence.',
+  saved:'Search mode saved',
+};
+function profileSelect(scope, target, value, onSaved) {
+  let previous = value || 'inherit';
+  const sel = h('select',{class:'input input-sm',style:{width:'auto'},'aria-label':modeText.label+' · '+target,title:modeText.help},
+    ['inherit','balanced','recall'].map(k=>h('option',{value:k},modeText[k])));
+  sel.value = previous;
+  sel.onchange = async () => {
+    sel.disabled = true;
+    const profile = sel.value;
+    try {
+      await api('POST','/search-profile',{group:null,body:{scope,target,profile},quiet:true});
+      previous = profile;
+      if(scope==='token' && session.me?.token?.id===target) session.me.token.search_profile=profile;
+      state.groupsList=null;
+      toast(modeText.saved,'ok');
+      onSaved?.();
+    } catch(e) {
+      sel.value=previous;
+      toast(e.message,'error');
+    } finally { sel.disabled=false; }
+  };
+  return sel;
+}
+function projectMode(row, reload) {
+  const mode = modeText[row.search_profile] || row.search_profile;
+  const source = modeText[row.profile_source] || row.profile_source;
+  return h('div',{class:'validity',title:modeText.help},
+    row.role==='owner' && session.me?.token ? profileSelect('project',row.group_id,row.project_profile,reload) : null,
+    h('span',{class:'small'},mode+' · '+source));
+}
+
 function GroupsView(root) {
   const ctl = new AbortController();
   const input = h('input', { class: 'input', placeholder: S.openGroupPh, 'aria-label': S.openGroup });
   const form = h('form', null, input, h('button', { class: 'btn', type: 'submit' }, S.open));
+  if (session.me?.user && (session.me.grants.some(g => g.role === 'owner'))) {
+    form.append(h('button', { class: 'btn btn-primary', type: 'button', onclick: () => {
+      const prefix = session.me.grants.find(g => g.role === 'owner' && g.pattern.endsWith('/*'));
+      const id = h('input', { class: 'input', maxlength: 256, value: prefix ? prefix.pattern.slice(0, -1) : '' });
+      const def = h('input', { type: 'checkbox' });
+      const d = openDialog({ title: (cn?'新建项目':'New project'), body: h('div', { class: 'form' },
+        field((cn?'项目 ID':'Project ID'), id, h('div', { class: 'help' }, (cn?'请在你拥有管理权限的范围内创建项目。':'Choose a group within your owner permissions.'))),
+        h('label', { class: 'row' }, def, (cn?'设为此 Token 的默认项目':'Set as default for this token'))),
+        actions: [h('button', { class: 'btn btn-primary', type: 'submit' }, (cn?'创建项目':'Create project'))],
+        onSubmit: async () => {
+          const value = id.value.trim();
+          if (!value || value.endsWith('/')) return d.setError('Enter a project name.');
+          d.setBusy(true);
+          try {
+            const r = await api('POST', '/groups', { group: null, body: { group_id: value, set_default: def.checked } });
+            session.me.default_group = r.default_group;
+            d.close();
+            load();
+          } catch (e) { d.setError(e.message); } finally { d.setBusy(false); }
+        } });
+      id.focus();
+    } }, (cn?'新建项目':'New project')));
+  }
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const v = input.value.trim();
@@ -3500,7 +4369,9 @@ function GroupsView(root) {
   async function load() {
     try {
       const r = await api('GET', '/groups', { group: null, signal: ctl.signal, quiet: true });
+      if (ctl.signal.aborted) return;
       state.groupsList = r;
+      renderScope(r);
       const groups = arr(r.groups);
       const def = r.default_group || 'default';
       if (!groups.length) {
@@ -3521,6 +4392,8 @@ function GroupsView(root) {
         columns: [
           { key: 'group', label: S.colGroup, sortValue: (g) => String(g.group_id).toLowerCase(),
             render: (g) => h('span', { class: 'row' }, h('strong', null, g.group_id), g.group_id === def ? pill(S.defaultTag) : null) },
+          groups.some(g=>g.search_profile) && !session.me?.preview ?
+            { key:'search_profile',label:modeText.label,render:g=>projectMode(g,load) } : null,
           roles ? { key: 'role', label: S.colYourRole, firstDir: 'desc', sortValue: (g) => rank(g.role), render: (g) => roleBadge(g.role) } : null,
           { key: 'entities', label: S.colEntities, cls: 'num', firstDir: 'desc', sortValue: (g) => g.entities ?? 0, render: (g) => num(g.entities) },
           { key: 'facts', label: S.colFacts, cls: 'num', firstDir: 'desc', sortValue: (g) => g.facts ?? 0, render: (g) => `${num(g.active_facts)} / ${num(g.facts)}` },
@@ -3548,6 +4421,8 @@ function GraphPage(root) {
   let loadCtl = null;
   let statsTimer = 0;
   let statsSig = '';
+  let statsShown = '';
+  let dataSig = '';
   let firstData = true;
   const stats = h('section', { class: 'stats', 'aria-label': S.statFacts });
   const card = h('section', { class: 'graph-card', 'aria-label': S.graphLabel });
@@ -3571,7 +4446,7 @@ function GraphPage(root) {
   });
 
   /* legend (top-left) */
-  let legendOpen = true;
+  let legendOpen = !window.matchMedia('(max-width: 767px)').matches;
   let typeActive = null;
   const legendList = h('ul', { class: 'legend-list' });
   const legendToggle = h('button', { class: 'legend-toggle', type: 'button', 'aria-expanded': String(legendOpen) });
@@ -3592,16 +4467,16 @@ function GraphPage(root) {
     }
     legend.hidden = !labels.length;
     legendToggle.setAttribute('aria-expanded', String(legendOpen));
-    legendToggle.replaceChildren(h('span', null, S.entityTypes), icon(legendOpen ? 'chevUp' : 'chevDown', 14));
+    legendToggle.replaceChildren(h('span', null, S.entityTypes+' · '+labels.length), icon(legendOpen ? 'chevUp' : 'chevDown', 14));
     legendList.hidden = !legendOpen;
     legendList.replaceChildren(...labels.map((l) => h('li', null, h('button', {
-      class: 'legend-item', type: 'button', 'aria-pressed': String(typeActive === l.label),
+      class: 'legend-item', title:l.label, type: 'button', 'aria-pressed': String(typeActive === l.label),
       onclick: () => {
         typeActive = typeActive === l.label ? null : l.label;
         gv.highlightType(typeActive);
         renderLegend();
       },
-    }, h('span', { class: 'dot', style: { background: labelColor(l.label) } }), h('span', { class: 'legend-name' }, l.label),
+    }, h('span', { class: 'dot', style: { background: labelColor(l.label) } }), h('span', { class: 'legend-name' }, typeName(l.label)),
     l.count !== null ? h('span', { class: 'legend-count' }, num(l.count)) : null))));
   }
 
@@ -3634,7 +4509,7 @@ function GraphPage(root) {
         for (const n of ents) {
           const lab = n.label || primaryLabel(n.labels);
           parts.push(h('button', { class: 'gs-item', type: 'button', onclick: () => focusNode(n.uuid) },
-            h('span', { class: 'gs-line' }, h('span', { class: 'dot', style: { background: labelColor(lab) } }), h('span', { class: 'grow' }, String(n.name ?? '')), h('span', { class: 'muted small' }, lab))));
+            h('span', { class: 'gs-line' }, h('span', { class: 'dot', style: { background: labelColor(lab) } }), h('span', { class: 'grow' }, String(n.name ?? '')), h('span', { class: 'muted small' }, typeName(lab)))));
         }
       }
       if (sc !== 'entities') {
@@ -3715,11 +4590,12 @@ function GraphPage(root) {
   }
 
   /* counters (top-right), zoom (bottom-left), expand (bottom-right), empty state, highlight chip */
+  let graphLimit = 500;
   const counters = h('div', { class: 'ov ov-tr float counters', 'aria-live': 'polite' });
   const zoom = h('div', { class: 'ov ov-bl float zoom' },
     h('button', { class: 'btn btn-ghost btn-sm btn-icon', type: 'button', 'aria-label': S.zoomIn, title: S.zoomIn, onclick: () => gv.zoomBy(1.25) }, icon('plus', 14)),
     h('button', { class: 'btn btn-ghost btn-sm btn-icon', type: 'button', 'aria-label': S.zoomOut, title: S.zoomOut, onclick: () => gv.zoomBy(0.8) }, icon('minus', 14)),
-    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', title: S.fitTip, onclick: () => gv.fitAll() }, icon('fit', 14), S.fit));
+    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'aria-label': S.fit, title: S.fitTip, onclick: () => gv.fitAll() }, icon('fit', 14), h('span',{class:'fit-label'},S.fit)));
   let expanded = false;
   const expandBtn = h('button', { class: 'btn btn-sm ov ov-br', type: 'button', 'aria-pressed': 'false' });
   const renderExpand = () => {
@@ -3738,9 +4614,12 @@ function GraphPage(root) {
     const c = data.counts || {};
     const nodes = arr(data.nodes).length;
     const edges = arr(data.edges).length;
-    fill(counters, h('span', null, S.counters(num(nodes), num(edges), num(c.facts ?? edges))),
-      data.truncated ? badge(S.truncated, 'amber-o', S.truncatedTip) : null);
+    fill(counters, h('span', null, S.counters(num(nodes), num(edges), num(data.matching_edges ?? c.facts ?? edges))),
+      data.truncated ? (graphLimit < 2000 ? h('button', {class:'link small',type:'button',
+        onclick:()=>{graphLimit=Math.min(2000,graphLimit*2);loadGraph();}},cn?'加载更多节点和关系':'Load more nodes and edges')
+        : badge(S.truncated, 'amber-o', S.truncatedTip)) : null);
   }
+  let episodeStats = null;
   function renderEmpty() {
     const none = !!data && !arr(data.edges).length;
     empty.hidden = !none;
@@ -3749,10 +4628,27 @@ function GraphPage(root) {
     empty.classList.toggle('low', arr(data.nodes).length > 0);
     const noFactsAtAll = data.counts && data.counts.facts === 0;
     const add = canWrite(state.group) ? h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openAddMemory() }, icon('plus', 14), S.addMemory) : null;
-    empty.replaceChildren(...(state.history || noFactsAtAll
-      ? [h('h3', null, S.emptyAll), h('p', null, S.emptyAllText), h('div', { class: 'row' }, add)]
-      : [h('h3', null, S.emptyNow), h('p', null, S.emptyNowText), h('div', { class: 'row' },
-        h('button', { class: 'btn btn-sm', type: 'button', onclick: () => setState({ history: true }) }, S.showHistory), add)]));
+    const button = (label, action) => h('button',{class:'btn btn-sm',type:'button',onclick:action},label);
+    const records = button(S.views.episodes,()=>go('episodes'));
+    const reset = button(cn?'恢复全部来源':'Reset sources',()=>switchSources(null));
+    let title = S.emptyAll, detail = S.emptyAllText, actions = [records, add];
+    if (state.sources === '') {
+      title = cn?'未选择写入来源':'No sources selected';
+      detail = cn?'勾选来源即可显示对应关系。':'Select a source to see its relationships.';
+      actions = [reset];
+    } else if (!noFactsAtAll) {
+      title = S.emptyNow;
+      detail = cn?'当前时间范围内没有符合条件的关系。':'No relationships match this time range.';
+      actions = [!state.history ? button(S.showHistory,()=>setState({history:true})) : null,
+        state.asOf!==null || state.at!==null ? button(S.resetNow,()=>setState({at:null,asOf:null})) : null, records];
+    } else if (episodeStats?.total) {
+      title = cn?'有记录，尚无关系':'Notes available, no relationships yet';
+      detail = cn?'当前范围有 '+episodeStats.total+' 条记录，尚未形成可展示的关系。':'No relationships have been extracted from these '+episodeStats.total+' notes.';
+      actions = [records,state.sources!==null?reset:null];
+    } else if (state.sources!==null) {
+      actions = [reset,records];
+    }
+    empty.replaceChildren(h('h3',null,title),h('p',null,detail),h('div',{class:'row'},actions));
   }
   function clearHighlight() {
     setState({ highlight: new Set() });
@@ -3773,9 +4669,13 @@ function GraphPage(root) {
     card.classList.add('busy');
     try {
       const r = await api('GET', '/graph', {
-        query: { at: iso(state.at), as_of: iso(state.asOf), history: state.history ? 'true' : undefined, isolated: 'true', limit: 500 },
+        query: { at: iso(state.at), as_of: iso(state.asOf), history: state.history ? 'true' : undefined, isolated: 'true', limit: graphLimit },
         signal, quiet: true,
       });
+      // the same answer as last time (a refresh after someone else's write, a job that changed nothing here)
+      const sig = `${key}|${state.history}|${JSON.stringify({ ...r, at: null, as_of: null })}`; // at / as_of: the server's now
+      if (data && sig === dataSig) return;
+      dataSig = sig;
       const edges = arr(r.edges);
       tagRows(edges, key);
       cacheFacts(edges);
@@ -3813,7 +4713,8 @@ function GraphPage(root) {
       if (!signal.aborted) card.classList.remove('busy');
     }
   }
-  async function loadStats() {
+  /** `withGraph`: a changed count reloads the graph (someone else wrote); onData already does. */
+  async function loadStats(withGraph = true) {
     clearTimeout(statsTimer);
     let busy = false;
     try {
@@ -3823,19 +4724,26 @@ function GraphPage(root) {
       const f = s.facts || {};
       const j = s.jobs || {};
       busy = (j.queued || 0) + (j.running || 0) > 0 || (ep.pending || 0) > 0;
-      stats.replaceChildren(
-        statCard(S.statEntities, num(s.entities), S.statsNow),
-        statCard(S.statFacts, num(f.total), S.statFactsSub(num(f.active), num(f.historical))),
-        statCard(S.statEpisodes, num(ep.total), h('span', null, S.statEpisodesSub(num(ep.processed), num(ep.pending)),
-          h('span', { class: ep.failed ? 'txt-red' : null }, S.statFailed(num(ep.failed)))),
-        ep.failed && canWrite(state.group) ? h('button', { class: 'link small', type: 'button', onclick: (ev) => retryFailed(ev.currentTarget) }, S.retryFailed) : null),
-        statCard(S.statJobs, num((j.queued || 0) + (j.running || 0)), S.statJobsSub(num(j.queued || 0), num(j.running || 0))));
+      const shown = `${JSON.stringify(s)}|${canWrite(state.group)}`;
+      if (shown !== statsShown) {
+        statsShown = shown;
+        episodeStats = ep;
+        if (data && !data.edges.length) renderEmpty();
+        stats.replaceChildren(
+          statCard(S.statEntities, num(s.entities), S.statsNow),
+          statCard(S.statFacts, num(f.total), S.statFactsSub(num(f.active), num(f.historical))),
+          statCard(S.statEpisodes, num(ep.total), h('span', null, S.statEpisodesSub(num(ep.processed), num(ep.pending)),
+            h('span', { class: ep.failed ? 'txt-red' : null }, S.statFailed(num(ep.failed)))),
+          ep.failed && canWrite(state.group) ? h('button', { class: 'link small', type: 'button', onclick: (ev) => retryFailed(ev.currentTarget) }, S.retryFailed) : null),
+          statCard(S.statJobs, num((j.queued || 0) + (j.running || 0)), S.statJobsSub(num(j.queued || 0), num(j.running || 0))));
+      }
       // someone else (an MCP client, a job) changed the graph: refresh it
       const sig = `${s.entities}|${f.total}|${f.active}|${f.historical}`;
-      if (statsSig && sig !== statsSig) loadGraph();
+      if (withGraph && statsSig && sig !== statsSig) whenIdle(`graph:${mounted && mounted.group}`, () => { if (!destroyed) loadGraph(); });
       statsSig = sig;
     } catch (e) {
       if (destroyed) return;
+      statsShown = '';
       stats.replaceChildren(statCard(S.statFacts, '—', e.message));
     }
     if (!destroyed) statsTimer = setTimeout(loadStats, busy ? 3000 : 30000);
@@ -3852,7 +4760,7 @@ function GraphPage(root) {
       gv.destroy();
     },
     reload: loadGraph,
-    onData() { loadGraph(); loadStats(); },
+    onData() { loadGraph(); loadStats(false); },
     onSel() { gv.select(state.sel, { zoom: !!state.sel && state.sel.kind === 'node' }); },
     onHighlight: renderHighlight,
     onMeta: renderLegend,
@@ -3874,6 +4782,7 @@ function FactsView(root) {
   root.classList.add('fill');
   let ctl = null;
   let rows = [];
+  let browseLimit = 1000;
   let kind = 'browse';
   let relFilter = '';
   const modeSeg = segmented([{ value: '', label: S.modeSearch }, { value: 'about', label: S.modeAbout }], state.mode,
@@ -3902,7 +4811,8 @@ function FactsView(root) {
   function visible() {
     return kind === 'browse' && relFilter ? rows.filter((r) => r.relation === relFilter) : rows;
   }
-  async function load() {
+  /** `quietly`: a background refresh (a job finished): no busy fade, unchanged rows stay as they are. */
+  async function load(quietly = false) {
     if (ctl) ctl.abort();
     ctl = new AbortController();
     const signal = ctl.signal;
@@ -3914,7 +4824,7 @@ function FactsView(root) {
     input.setAttribute('aria-label', about ? S.modeAbout : S.modeSearch);
     const common = { at: iso(state.at), as_of: iso(state.asOf) };
     if (!body.querySelector('table')) setBody(h('div', { class: 'table-wrap' }, skeletonRows(6)));
-    else body.classList.add('busy');
+    else if (!quietly) body.classList.add('busy');
     try {
       const notes = [];
       if (about) {
@@ -3961,37 +4871,55 @@ function FactsView(root) {
       } else {
         kind = 'browse';
         const r = await api('GET', '/graph', {
-          query: { ...common, history: state.history ? 'true' : undefined, limit: 1000 }, signal, quiet: true,
+          query: { ...common, history: state.history ? 'true' : undefined, limit: browseLimit }, signal, quiet: true,
         });
         applyGroupMeta(r);
         rows = arr(r.edges).slice().sort((a, b) => (ms(b.created_at) ?? 0) - (ms(a.created_at) ?? 0));
         tagRows(rows, key);
-        if (r.truncated) notes.push(badge(S.truncated, 'amber-o', S.truncatedTip));
+        if (r.truncated) notes.push(browseLimit < 2000
+          ? h('button',{class:'link',type:'button',onclick:()=>{browseLimit=2000;load();}},
+            (cn?'加载更多事实':'Load more facts')+' · '+rows.length+' / '+(r.matching_edges ?? r.counts.facts))
+          : badge(S.truncated, 'amber-o', S.truncatedTip));
       }
       cacheFacts(rows);
       notesEl.replaceChildren(...notes);
-      draw();
+      draw(quietly);
     } catch (e) {
       if (isAbort(e)) return;
       notesEl.replaceChildren();
       countEl.textContent = '';
-      setBody(h('div', { class: 'table-wrap' }, errorState(e, load)));
+      setBody(h('div', { class: 'table-wrap' }, errorState(e, () => load())));
     } finally {
       if (!signal.aborted) body.classList.remove('busy');
     }
   }
-  function draw() {
+  let table = null;
+  let tableKind = '';
+  let relSig = '';
+  let max = 1;
+  let now = 0;
+  // everything a row's cells show: a background refresh rebuilds only rows whose signature changed
+  const rowSig = (f) => {
+    const v = viewOf(f);
+    return `${timeKey()}|${state.asOf !== null}|${JSON.stringify(v)}|${v.endsAt !== null && v.endsAt > now}|${relTime(ms(f.created_at))}|${kind === 'search' ? (f.score || 0) / max : ''}|${JSON.stringify(f)}`;
+  };
+  function draw(quietly = false) {
     // relation filter (browse mode only)
     relSel.hidden = kind !== 'browse';
     if (kind === 'browse') {
       const rels = [...new Set(rows.map((r) => r.relation).filter(Boolean))].sort();
       if (relFilter && !rels.includes(relFilter)) relFilter = '';
-      relSel.replaceChildren(h('option', { value: '' }, S.allRelations), ...rels.map((r) => h('option', { value: r }, r)));
+      const sig = rels.join('\n');
+      if (sig !== relSig || !quietly) {
+        relSig = sig;
+        relSel.replaceChildren(h('option', { value: '' }, S.allRelations), ...rels.map((r) => h('option', { value: r }, relationName(r))));
+      }
       relSel.value = relFilter;
     }
     const list = visible();
     showBtn.disabled = !list.length;
-    const max = Math.max(0, ...list.map((f) => f.score || 0)) || 1;
+    max = Math.max(0, ...list.map((f) => f.score || 0)) || 1;
+    now = atNow();
     const columns = [
       { key: 'fact', label: S.colFact, cls: 'fact-cell', render: (f) => h('span', { class: stateStyle(viewOf(f).state) }, f.fact ?? '') },
       { key: 'relation', label: S.colRelation, sortValue: (f) => f.relation || '', render: (f) => relPill(f.relation) },
@@ -4000,20 +4928,28 @@ function FactsView(root) {
       { key: 'learned', label: S.colLearned, cls: 'nowrap', firstDir: 'desc', sortValue: (f) => ms(f.created_at), render: (f) => h('span', { title: fmtDateTime(ms(f.created_at)) }, relTime(ms(f.created_at))) },
     ];
     if (kind === 'search') columns.push({ key: 'score', label: S.colScore, firstDir: 'desc', sortValue: (f) => f.score ?? 0, render: (f) => scoreBar((f.score || 0) / max) });
-    const table = dataTable({
-      label: S.views.facts,
-      rows: list,
-      columns,
-      onRow: (f) => select('edge', f.uuid, f),
-      empty: kind === 'about' && !state.q ? null : emptyState({ title: S.noFacts, text: state.history ? null : S.noFactsText }),
-    });
-    setBody(table);
+    const tkind = `${kind}|${state.history}|${!!state.q}`;
+    if (quietly && table && body === table && tableKind === tkind) table.update(list); // its columns read `max` when they render
+    else {
+      table = dataTable({
+        label: S.views.facts,
+        rows: list,
+        columns,
+        rowKey: (f) => f.uuid,
+        rowSig,
+        onRow: (f) => select('edge', f.uuid, f),
+        empty: kind === 'about' && !state.q ? null : emptyState({ title: S.noFacts, text: state.history ? null : S.noFactsText }),
+      });
+      tableKind = tkind;
+      setBody(table);
+    }
     countEl.textContent = list.length ? S.factCount(list.length) : '';
   }
   load();
   return {
     destroy() { if (ctl) ctl.abort(); setQ.cancel(); },
-    reload: load,
+    reload: () => load(),
+    onData: () => load(true),
     onQuery() {
       if (input.value.trim() !== state.q) input.value = state.q;
       load();
@@ -4029,18 +4965,30 @@ function EntitiesView(root) {
   const input = h('input', { class: 'input grow', type: 'search', placeholder: S.filterEntities, 'aria-label': S.filterEntities, value: state.q, style: { 'max-width': '440px' } });
   const chips = chipGroup(S.filterByLabel, () => draw());
   const note = h('span', { class: 'muted small' });
+  let total = 0;
+  const more = h('button',{type:'button',class:'btn',hidden:true,onclick:()=>load(true)},cn?'加载更多实体':'Load more entities');
   const grid = h('div', { class: 'cards' });
   const holder = h('div', null, h('div', { class: 'card' }, skeletonRows(4)));
-  root.append(h('div', { class: 'toolbar', style: { 'margin-bottom': '12px' } }, input, h('span', { class: 'grow' }), note),
+  root.append(h('div', { class: 'toolbar', style: { 'margin-bottom': '12px' } }, input, more, h('span', { class: 'grow' }), note),
     h('div', { class: 'toolbar', style: { 'margin-bottom': '12px' } }, chips.el), holder);
   const setQ = debounce(() => setState({ q: input.value.trim() }), 250);
   input.addEventListener('input', setQ);
-  async function load() {
+  async function load(append = false) {
     if (ctl) ctl.abort();
     ctl = new AbortController();
+    const signal = ctl.signal;
+    more.disabled = true;
     try {
-      const r = await api('GET', '/entities', { query: { query: state.q || undefined, limit: 200 }, signal: ctl.signal, quiet: true });
-      rows = arr(r.entities);
+      const offset = append === true ? rows.length : 0;
+      const r = await api('GET', '/entities', { query: { query: state.q || undefined, limit: 200, offset }, signal, quiet: true });
+      if (signal.aborted) return;
+      const batch = arr(r.entities);
+      const combined = new Map((offset ? rows : []).map(e=>[e.uuid,e]));
+      for (const e of batch) combined.set(e.uuid,e);
+      rows = [...combined.values()];
+      total = r.total ?? rows.length;
+      more.hidden = rows.length >= total || rows.length === offset;
+      more.disabled = false;
       draw();
     } catch (e) {
       if (isAbort(e)) return;
@@ -4051,11 +4999,11 @@ function EntitiesView(root) {
     const asOf = asOfNow();
     const known = rows.filter((e) => { const c = ms(e.created_at); return c === null || c <= asOf; });
     const hidden = rows.length - known.length;
-    note.textContent = hidden ? S.hiddenEntities(hidden) : '';
+    note.textContent = [hidden ? S.hiddenEntities(hidden) : '',more.hidden ? '' : (cn?'已加载 ':'Loaded ')+rows.length+' / '+total].filter(Boolean).join(' · ');
     const counts = new Map();
     for (const e of known) for (const l of arr(e.labels).length ? arr(e.labels) : ['Entity']) counts.set(l, (counts.get(l) || 0) + 1);
     const labels = [...counts.keys()].sort((a, b) => (a === 'Entity' ? -1 : b === 'Entity' ? 1 : a < b ? -1 : 1));
-    chips.render([{ value: 'all', label: S.all, count: known.length }, ...labels.map((l) => ({ value: l, label: l, count: counts.get(l), dot: labelColor(l) }))]);
+    chips.render([{ value: 'all', label: S.all, count: known.length }, ...labels.map((l) => ({ value: l, label: typeName(l), count: counts.get(l), dot: labelColor(l) }))]);
     const f = chips.value;
     const list = f === 'all' ? known : known.filter((e) => (arr(e.labels).length ? arr(e.labels) : ['Entity']).includes(f));
     if (!list.length) {
@@ -4087,60 +5035,237 @@ function EntitiesView(root) {
 }
 
 /* ---- 8.5 episodes ------------------------------------------------------- */
+function referenceText(ref) {
+  if (!ref) return '—';
+  return [ref.path,ref.url,ref.job_id && 'Job '+ref.job_id,ref.commit && '@'+ref.commit,
+    ref.sha256 && 'SHA256 '+ref.sha256].filter(Boolean).join(' · ') || '—';
+}
+
+async function moveNotes(ids, suggested, reextract = false) {
+  const from = state.group;
+  const send = body => api('POST','/transfer',{auth:true,group:null,body,quiet:true});
+  const groups = await api('GET','/groups',{group:null,quiet:true});
+  if (state.group!==from) return;
+  const destinations = groups.groups.filter(g=>g.group_id!==from && g.role==='owner');
+  if (!destinations.length) return toast(cn?'还没有可管理的目标项目':'No other owned project','error');
+  const to = h('select',{class:'input'}, destinations.map(g=>h('option',{value:g.group_id},g.group_id)));
+  if (destinations.some(g=>g.group_id===suggested)) to.value=suggested;
+  const choose = h('div',{class:'form'},h('p',null,from+' · '+ids.length+(cn?' 条记录':' notes')),field(cn?'目标项目':'Destination',to));
+  const action = h('button',{type:'submit',class:'btn btn-primary'},cn?'预览移动':'Preview move');
+  const cancel = h('button',{type:'button',class:'btn',onclick:()=>d.close()},S.cancel);
+  const d = openDialog({title:cn?'跨项目移动':'Move to project',body:choose,actions:[cancel,action],onSubmit:async()=>{
+    d.setBusy(true);
+    try {
+      const r=await send({action:'preview',group_id:from,target_group:to.value,episode_ids:ids,reextract});
+      const blockLabels = {
+        shared_fact:'事实还有其他记录作为证据',shared_entity:'实体与其他记录共享，或缺少独立归属',
+        history:'包含历史修正或已结束的关系',name_conflict:'目标项目已有同名实体',duplicate_target:'目标项目中有相同记录',
+        not_processed:'只能移动已处理记录',pending:'项目有未完成写入',invalid_selection:'所选记录发生变化',missing_endpoint:'关系缺少实体',
+      };
+      const approval=h('input',{class:'input',autocomplete:'off'});
+      d.setBody(h('div',{class:'form'},h('strong',null,r.from+' → '+r.to),
+        h('p',null,cn?r.notes.length+' 条记录 · '+r.entities+' 个实体 · '+r.facts+' 条事实':r.notes.length+' notes · '+r.entities+' entities · '+r.facts+' facts'),
+        r.reextract?h('p',{class:'errbox'},cn?'确认后将把所选原文交给已配置的模型，在目标项目中重新抽取，可能产生费用和新的关系。源项目保留其他证据。':'Confirmation sends selected originals to the configured providers to re-extract in the target. This may incur charges and change relations.'):null,
+        h('details',null,h('summary',null,cn?'核对记录':'Review notes'),r.notes.map(n=>h('p',null,n.name))),
+        r.blocks.length ? h('div',{class:'errbox'},h('strong',null,cn?'未移动，以下问题需要处理':'Move blocked'),
+          r.blocks.map(k=>h('div',null,cn?blockLabels[k]||k:k.replaceAll('_',' ')))) :
+        [h('p',null,cn?'目标项目成员将按权限看到这些内容，原项目将不再展示。':'Readers of the destination gain access. These notes leave the current project.'),
+          field(cn?'输入目标项目 ID 确认':'Type destination ID to confirm',approval)]));
+      if(r.blocks.length){
+        const split=h('button',{class:'btn',type:'button',onclick:()=>{
+          d.close();moveNotes(ids,r.to,true).catch(e=>toast(e.message,'error'));
+        }},cn?'单独重建所选记录…':'Review separate extraction…');
+        d.setActions(r.can_split?[cancel,split]:[cancel]);d.setOnSubmit(null);return;
+      }
+      action.textContent=r.reextract?(cn?'确认重建并移动':'Re-extract and move'):(cn?'确认移动':'Move notes');
+      d.setOnSubmit(async()=>{
+        if(approval.value!==r.to) return d.setError(cn?'项目 ID 不匹配':'Incorrect project ID');
+        d.setBusy(true);
+        try {
+          await send({action:'execute',preview_id:r.preview_id,approval:approval.value});
+          d.close();
+          state.groupsList=null;
+          go('episodes',r.to);
+        } catch(e){d.setError(e.message);} finally{d.setBusy(false);}
+      });
+    }catch(e){d.setError(e.message);}finally{d.setBusy(false);}
+  }});
+}
+
+function QualityView(root) {
+  const ctl=new AbortController();
+  const owner=session.me?.user && canManage(state.group) && state.sources===null;
+  const metrics=h('div',{class:'review-metrics'});
+  const body=h('div',null,skeletonRows(5));
+  const input=h('input',{type:'search',class:'input grow',placeholder:cn?'查找名称或建议项目':'Filter by name or project'});
+  const reason=h('p',{class:'muted small'});
+  root.append(h('h1',null,S.views.quality),h('p',{class:'muted',style:{margin:'6px 0 18px'}},
+    cn?'按当前可见记录检查。已撤回记录不参与归类，建议不会自动移动数据。':'Review accessible notes. Withdrawn notes are excluded. Suggestions never move data automatically.'),
+    metrics,h('div',{class:'toolbar',style:{margin:'16px 0'}},input,reason),body);
+  let active=0, sections=[];
+  function draw(){
+    if (!sections.length) return;
+    fill(metrics,sections.map(([label,rows],i)=>h('button',{type:'button','aria-pressed':i===active?'true':'false',
+      onclick:()=>{active=i;input.value='';draw();}},label,h('strong',null,num(rows.length)))));
+    const [,rows,hint]=sections[active];
+    const q=input.value.trim().toLowerCase();
+    const list=rows.filter(n=>[n.name,n.target,n.path,n.detail].some(x=>x && x.toLowerCase().includes(q)));
+    reason.textContent=hint;
+    if(active===5){
+      if(!list.length) return fill(body,emptyState({title:cn?'没有匹配的目录':'No matching folders'}));
+      fill(body,list.map(folder=>{
+        const ids=folder.items.filter(n=>!n.failed).map(n=>n.id);
+        return h('details',{class:'card quality-folder'},
+          h('summary',null,h('strong',null,folder.name),h('span',{class:'muted'},folder.items.length+(cn?' 条':' notes'))),
+          owner && ids.length && ids.length<=500 ? h('button',{class:'btn btn-sm',type:'button',
+            onclick:()=>moveNotes(ids).catch(e=>toast(e.message,'error'))},(cn?'预览移动已处理记录':'Preview processed notes')+' ('+ids.length+')'):null,
+          folder.items.map(n=>h('button',{class:'link',type:'button',onclick:()=>select('episode',n.id)},
+            n.name||shortId(n.id),n.failed?' · '+S.stFailed:'')));
+      }));
+      return;
+    }
+    fill(body,dataTable({label:S.views.quality,rows:list,
+      empty:emptyState({title:cn?'此项没有匹配记录':'No matches'}),
+      onRow:n=>select(n.entity?'node':'episode',n.id),
+      columns:[
+        {key:'name',label:S.colName,sortValue:n=>n.name,render:n=>h('strong',null,n.name||shortId(n.id))},
+        {key:'reason',label:cn?'检查依据':'Evidence',render:n=>n.detail},
+        ...(active===0&&owner?[{key:'move',label:S.actions,render:n=>h('button',{class:'btn btn-sm',type:'button',
+          onclick:()=>moveNotes([n.id],n.target).catch(e=>toast(e.message,'error'))},cn?'预览移动':'Preview move')}]:[]),
+      ]}));
+  }
+  async function load(){
+    try{
+      const data=await api('GET','/quality',{signal:ctl.signal,quiet:true});
+      if(ctl.signal.aborted)return;
+      const groups=new Map(data.duplicates.flatMap((ids,i)=>ids.map(id=>[id,i+1])));
+      const notes=data.notes;
+      const folders=new Map();
+      for(const n of notes){
+        const path=(n.path||'').replaceAll('\\','/');
+        const slash=path.lastIndexOf('/');
+        if(slash<1)continue;
+        const name=path.slice(0,slash);
+        if(!folders.has(name)) folders.set(name,[]);
+        folders.get(name).push(n);
+      }
+      const batches=[...folders].filter(([,items])=>items.length>=2).map(([name,items])=>({name,items}))
+        .sort((a,b)=>b.items.length-a.items.length || a.name.localeCompare(b.name));
+      sections=[
+        [cn?'归类建议':'Suggestions',notes.filter(n=>n.target).map(n=>({...n,detail:(n.path||(cn?'仓库名 ':'Repository ')+n.match)+' → '+n.target})),cn?'仅匹配路径目录或仓库名相同的可见项目':'Exact folder or repository match'],
+        [cn?'处理失败':'Failed',notes.filter(n=>n.failed).map(n=>({...n,detail:S.stFailed})),cn?'点击记录查看错误':'Open a note to inspect the error'],
+        [S.unknownWriter,notes.filter(n=>n.unknown).map(n=>({...n,detail:n.reference?(cn?'有原始引用':'Has reference'):(cn?'无引用':'No reference')})),cn?'缺少凭据归属，引用不能证明写入身份':'A reference does not identify the writer'],
+        [cn?'重复正文':'Repeated text',notes.filter(n=>groups.has(n.id)).map(n=>({...n,detail:(cn?'重复组 ':'Set ')+groups.get(n.id)})),cn?'忽略正文首尾空格与大小写，按记录计数':'Matching text ignoring case and outer whitespace'],
+        [cn?'孤立实体':'Isolated',data.isolated.map(n=>({...n,entity:true,detail:n.has_summary?(cn?'有摘要':'Has summary'):(cn?'空卡片':'Empty card')})),cn?'没有关系的实体可能仍含有用摘要':'Isolated entities may have useful summaries'],
+        [cn?'同目录记录':'Folders',batches,cn?'仅列出包含两条及以上记录的目录':'Folders with at least two notes'],
+      ];
+      if(!sections[active][1].length) active=batches.length?5:Math.max(0,sections.findIndex(x=>x[1].length));
+      draw();
+    }catch(e){if(!isAbort(e))fill(body,errorState(e,load));}
+  }
+  input.addEventListener('input',draw);
+  load();
+  return {destroy(){ctl.abort();},reload:load,focusSearch:()=>input.focus()};
+}
+
 function EpisodesView(root) {
   root.classList.add('fill');
   let ctl = null;
   let rows = [];
   let timer = 0;
-  let loaded = false;
-  const statusChips = chipGroup(S.statusFilter, () => draw());
-  const sourceChips = chipGroup(S.sourceFilter, () => draw());
-  const retryBtn = h('button', { class: 'btn', type: 'button', onclick: (ev) => retryFailed(ev.currentTarget) });
-  const note = h('span', { class: 'muted small' });
-  let body = h('div', { class: 'table-wrap' }, skeletonRows(6));
-  root.append(h('div', { class: 'toolbar' }, statusChips.el, sourceChips.el, h('span', { class: 'grow' }), note, retryBtn), body);
-  async function load() {
+  let result = null;
+  const statusChips = chipGroup(S.statusFilter, reset);
+  const input = h('input', { type:'search',class:'input grow',maxlength:500,
+    placeholder:cn?'搜索标题、原文、记录 ID 或引用…':'Search title, text, note ID or reference…',
+    'aria-label':cn?'搜索记忆':'Search notes' });
+  const searchSoon = debounce(reset,250);
+  input.addEventListener('input',searchSoon);
+  input.addEventListener('keydown', ev => { if(ev.key==='Enter'){ searchSoon.cancel(); reset(); } });
+  function picker(title,items) {
+    return h('select',{class:'input',style:{width:'auto','max-width':'100%'},'aria-label':title,onchange:reset},
+      h('option',{value:''},title),items.map(([key,text])=>h('option',{value:key},text)));
+  }
+  const format = picker(cn?'全部格式':'All formats',['text','markdown','json'].map(k=>[k,k]));
+  const reference = picker(cn?'全部引用':'All references',[
+    ['any',cn?'有引用':'With reference'],['none',cn?'无引用':'Without reference'],
+    ['path',cn?'文件路径':'File path'],['url',cn?'网址':'URL'],['job_id',cn?'任务 ID':'Job ID'],['commit','Commit'],['sha256','SHA256']]);
+  const selected = new Set();
+  root.classList.add('episode-cards');
+  const owner = session.me?.user && canManage(state.group) && state.sources===null;
+  const preview = fields => reviewCleanup({ action: 'preview', group_id: state.group, ...fields }).catch(e => toast(e.message, 'error'));
+  const remove = h('button', { class: 'btn btn-danger', type: 'button', disabled: true,
+    onclick: () => preview({ episode_ids: Array.from(selected) }) }, 'Delete selected');
+  const clear = h('button', { class: 'btn', type: 'button', onclick: () => preview({ clear_group: true }) }, (cn?'清空项目':'Clear project'));
+  const move = h('button',{class:'btn',type:'button',disabled:true,onclick:()=>moveNotes([...selected]).catch(e=>toast(e.message,'error'))},cn?'移动到项目':'Move notes');
+  const writers = chipGroup(S.writerLabel, reset);
+  writers.el.hidden = !!session.me?.source_views;
+  const more = h('button', { class:'btn',type:'button',hidden:true,onclick:()=>load(true) },cn?'加载更多':'Load older notes');
+  const retryBtn = h('button', { class:'btn',type:'button',hidden:true,onclick:ev=>retryFailed(ev.currentTarget) });
+  const note = h('span', {class:'muted small','aria-live':'polite'});
+  let body = h('div', {class:'table-wrap'},skeletonRows(6));
+  root.append(h('div',{class:'toolbar episode-search'},input,reference,format),
+    h('div',{class:'toolbar'},statusChips.el,writers.el,note,more,h('span',{class:'grow'}),
+      owner ? [move,remove,clear] : null,retryBtn),body);
+  function reset() {
+    selected.clear();
+    move.disabled = remove.disabled = true;
+    load();
+  }
+  async function load(append = false) {
     clearTimeout(timer);
-    if (ctl) ctl.abort();
+    ctl?.abort();
     ctl = new AbortController();
+    const signal = ctl.signal;
+    more.disabled = true;
+    body.classList.add('busy');
     try {
-      const r = await api('GET', '/episodes', { query: { limit: 100 }, signal: ctl.signal, quiet: true });
-      rows = arr(r.episodes);
-      loaded = true;
+      const offset = append === true ? rows.length : 0;
+      const r = await api('GET','/episodes',{query:{
+        limit:100,offset,query:input.value.trim(),format:format.value,reference:reference.value,
+        as_of:iso(state.asOf),status:statusChips.value==='all'?undefined:statusChips.value,
+        source_id:writers.value==='all'?undefined:writers.value,
+      },signal,quiet:true});
+      if(signal.aborted) return;
+      const batch = arr(r.episodes);
+      const combined = new Map((offset?rows:[]).map(e=>[e.uuid,e]));
+      for(const e of batch) combined.set(e.uuid,e);
+      rows = [...combined.values()];
+      result = r;
+      more.hidden = rows.length >= r.total || !batch.length;
+      more.disabled = false;
       draw();
-      if (rows.some((e) => e.status === 'pending')) timer = setTimeout(load, 3000);
-    } catch (e) {
-      if (isAbort(e)) return;
-      const next = h('div', { class: 'table-wrap' }, errorState(e, load));
+      if (r.counts.pending && !offset) timer = setTimeout(load,3000);
+    } catch(e) {
+      if(isAbort(e))return;
+      const next = h('div',{class:'table-wrap'},errorState(e,()=>load()));
       body.replaceWith(next);
       body = next;
     }
   }
   function draw() {
-    if (!loaded) return;
-    const asOf = asOfNow();
+    if (!result) return;
     const at = atNow();
-    const known = rows.filter((e) => (ms(e.created_at) ?? 0) <= asOf);
-    const hidden = rows.length - known.length;
-    note.textContent = hidden ? S.hiddenEpisodes(hidden) : '';
-    const count = (pred) => known.filter(pred).length;
-    const forgotten = count((e) => e.status === 'forgotten');
+    const list = rows;
+    const sources = new Map(list.map(e => [e.writer?.source_id || 'unknown', e.writer?.label || S.unknownWriter]));
+    if (writers.value==='all') writers.render([{value:'all',label:S.all}, ...Array.from(sources,([value,label])=>({
+      value,label:value==='unknown'?label:label+' · '+value.slice(-6)
+    }))]);
+    const counts = result.counts;
+    note.textContent = (cn?'已显示 ':'Showing ')+list.length+' / '+result.total;
     statusChips.render([
-      { value: 'all', label: S.all, count: known.length },
-      { value: 'processed', label: S.stProcessed, count: count((e) => (e.status || 'processed') === 'processed') },
-      { value: 'pending', label: S.stPending, count: count((e) => e.status === 'pending') },
-      { value: 'failed', label: S.stFailed, count: count((e) => e.status === 'failed') },
-      // only groups where an episode was forgotten (forget_episode) get the chip
-      ...(forgotten ? [{ value: 'forgotten', label: S.stForgotten, count: forgotten }] : []),
+      {value:'all',label:S.all,count:Object.values(counts).reduce((a,b)=>a+b,0)},
+      ...Object.entries(counts).filter(([k,n])=>k!=='forgotten'||n||statusChips.value===k)
+        .map(([value,count])=>({value,count,label:S.epStatus[value]}))
     ]);
-    sourceChips.render(['all', 'text', 'json', 'markdown'].map((v) => ({ value: v, label: v === 'all' ? S.all : v })));
-    const failed = count((e) => e.status === 'failed');
-    retryBtn.replaceChildren(icon('refresh', 14), S.retryFailedN(failed));
-    retryBtn.disabled = !failed;
-    retryBtn.hidden = !canWrite(state.group);
-    const st = statusChips.value;
-    const src = sourceChips.value;
-    const list = known.filter((e) => (st === 'all' || (e.status || 'processed') === st) && (src === 'all' || e.source === src));
+    const failed=result.failed_in_group;
+    retryBtn.hidden = !failed || !canWrite(state.group);
+    retryBtn.replaceChildren(icon('refresh',14),cn?'重试全组失败记录 ('+failed+')':'Retry all group failures ('+failed+')');
+    const syncSelection = () => {
+      move.disabled = remove.disabled = !selected.size;
+      remove.textContent = (cn?'删除所选 (':'Delete selected (') + selected.size + ')';
+    };
+    for (const id of selected) if (!list.some(e => e.uuid === id)) selected.delete(id);
+    syncSelection();
     const table = dataTable({
       label: S.views.episodes,
       rows: list,
@@ -4149,11 +5274,22 @@ function EpisodesView(root) {
       sort: { key: 'ingested', dir: 'desc' },
       empty: emptyState({ title: S.noEpisodes, text: S.noEpisodesText }),
       columns: [
+        ...(owner ? [{ key: 'select', label: (cn?'选择':'Select'), render: e => h('input', {
+          type: 'checkbox', 'aria-label': 'Select ' + e.uuid, checked: selected.has(e.uuid),
+          onclick: ev => ev.stopPropagation(), onchange: ev => {
+            if (ev.target.checked) selected.add(e.uuid); else selected.delete(e.uuid);
+            syncSelection();
+          },
+        }) }] : []),
         { key: 'status', label: S.colStatus, cls: 'nowrap', sortValue: (e) => e.status || 'processed',
           render: (e) => h('span', { class: 'row' }, statusDot(e.status), h('span', { class: 'small' }, S.epStatus[e.status || 'processed'] || e.status)) },
         { key: 'name', label: S.colName, sortValue: (e) => String(e.name ?? '').toLowerCase(), render: (e) => h('strong', null, trunc(e.name || e.content, 80)) },
         { key: 'source', label: S.colSource, sortValue: (e) => e.source || '', render: (e) => pill(e.source || 'text') },
-        { key: 'desc', label: S.colSourceDesc, render: (e) => h('span', { class: 'muted' }, trunc(e.source_description, 60)) },
+        { key: 'writer', label: S.writerLabel, render: e => e.writer ? h('span', { title: e.writer.source_id }, h('i',{class:'writer-mark',style:{background:writerColor(e.writer.label)}}), [e.writer.label, e.writer.model].filter(Boolean).join(' · ')) : S.unknownWriter },
+        { key:'desc',label:cn?'原始引用':'Reference',render:e=>{
+          const ref=referenceText(e.source_ref);
+          return h('span',{class:'muted',title:ref,style:{'overflow-wrap':'anywhere'}},trunc(ref,42));
+        } },
         { key: 'happened', label: S.colHappened, cls: 'nowrap', firstDir: 'desc', sortValue: (e) => ms(e.valid_at),
           render: (e) => h('span', { title: fmtDateTime(ms(e.valid_at)) }, fmtDay(ms(e.valid_at))) },
         { key: 'ingested', label: S.colIngested, cls: 'nowrap', firstDir: 'desc', sortValue: (e) => ms(e.created_at),
@@ -4165,13 +5301,14 @@ function EpisodesView(root) {
   }
   load();
   return {
-    destroy() { clearTimeout(timer); if (ctl) ctl.abort(); },
+    destroy() { clearTimeout(timer); searchSoon.cancel(); ctl?.abort(); },
     reload: load,
-    onTime: draw,
+    onTime: reset,
+    focusSearch: () => { input.focus(); input.select(); },
   };
 }
 
-const VIEWS = { graph: GraphPage, facts: FactsView, entities: EntitiesView, episodes: EpisodesView, members: MembersView };
+const VIEWS = { quality:QualityView, graph: GraphPage, facts: FactsView, entities: EntitiesView, episodes: EpisodesView, members: MembersView };
 
 /* ---- 8.6 detail panels (node, fact, episode) --------------------------- */
 function showOnGraph({ sel = null, highlight = null } = {}) {
@@ -4405,7 +5542,12 @@ async function episodePanel(id, signal) {
   out.push(h('dl', { class: 'kv' },
     h('dt', null, S.metaHappened), h('dd', null, fmtDateTime(ms(ep.valid_at))),
     h('dt', null, S.metaIngested), h('dd', null, fmtDateTime(ms(ep.created_at))),
+    ep.writer ? [h('dt', null, S.writerLabel), h('dd', null, [ep.writer.label, ep.writer.model, ep.writer.user, ep.writer.source_id, ep.writer.credential_id].filter(Boolean).join(' · '))] : null,
     ep.source_description ? [h('dt', null, S.metaSourceDesc), h('dd', null, ep.source_description)] : null));
+  if(ep.source_ref) out.push(section(cn?'原始引用':'Original reference',
+    h('dl',{class:'kv'},Object.entries(ep.source_ref).map(([key,value])=>[
+      h('dt',null,key),h('dd',{style:{'overflow-wrap':'anywhere'}},String(value))
+    ]))));
   out.push(section(S.content, h('pre', { class: ['content', (ep.source === 'json' || ep.source === 'markdown') && 'mono'] }, content)));
   out.push(factList(S.factsIntroduced(intro.length), intro) || section(S.factsIntroduced(0), h('div', { class: 'muted small' }, S.none)));
   if (restated.length) out.push(factList(S.factsRestated(restated.length), restated));
@@ -4593,9 +5735,10 @@ async function pollJob(id) {
     const r = await api('GET', `/memories/jobs/${encodeURIComponent(id)}`, { group: j.group, quiet: true });
     if (!jobs.has(id) || j.seq !== seq) return;
     j.status = r.status || j.status;
+    j.stage = r.status === 'running' && r.stage ? r.stage.replace(/_/g, ' ') : null;
     j.error = r.error || null;
     j.episode = r.episode_uuid || j.episode;
-    if (r.status === 'succeeded' || r.status === 'failed') {
+    if (r.status === 'succeeded' || r.status === 'failed' || r.status === 'cancelled') {
       j.done = true;
       j.result = r.result;
       saveJobs();
@@ -4623,24 +5766,53 @@ function finishJob(j) {
     const action = j.episode ? { label: S.view, fn: () => openEpisode(j.group, j.episode) } : null;
     toast(S.processedToast(arr(res.facts).length, arr(res.invalidated).length), 'ok', action);
     setTimeout(() => { jobs.delete(j.id); renderJobs(); }, 6000);
-  } else toast(S.jobFailed(j.error), 'error');
+  } else toast(j.status === 'cancelled' ? S.jobCancelled : S.jobFailed(j.error), 'error');
   emitData(j.group);
 }
+/**
+ * One card per job, kept across polls: a card is only touched when what it shows
+ * changed, so its entry animation and spinner do not restart on every poll.
+ */
+const jobCards = new Map(); // job id -> { el, lead, leadKind, sig }
 function renderJobs() {
   const host = $('#jobs');
   if (!host) return;
-  host.replaceChildren(...[...jobs.values()].map((j) => {
+  const want = [];
+  for (const j of jobs.values()) {
     const done = j.status === 'succeeded';
-    const failed = j.status === 'failed';
-    return h('div', { class: `job j-${j.status}`, role: 'status' },
-      done ? h('span', { class: 'ok' }, icon('check')) : failed ? h('span', { class: 'bad' }, icon('alert')) : h('span', { class: 'spin', 'aria-hidden': 'true' }),
-      h('div', { class: 'job-main' },
-        h('div', { class: 'job-name', title: j.name }, j.name || S.memory),
-        h('div', { class: 'job-sub' }, `${j.group} · ${S.jobStatus[j.status] || j.status}`),
-        failed && j.error ? h('div', { class: 'job-err' }, j.error) : null,
-        done && j.episode ? h('button', { class: 'link small', type: 'button', onclick: () => openEpisode(j.group, j.episode) }, S.viewEpisode) : null),
-      j.done ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': S.dismiss, onclick: () => { jobs.delete(j.id); renderJobs(); } }, icon('x', 14)) : null);
-  }));
+    const failed = j.status === 'failed' || j.status === 'cancelled';
+    let card = jobCards.get(j.id);
+    if (!card) {
+      card = { el: h('div', { role: 'status' }), lead: null, leadKind: '', sig: '' };
+      jobCards.set(j.id, card);
+    }
+    const sig = `${j.status}|${j.stage || ''}|${j.done}|${j.name}|${j.group}|${j.error || ''}|${j.episode || ''}`;
+    if (sig !== card.sig) {
+      card.sig = sig;
+      card.el.className = `job j-${j.status}`;
+      const leadKind = done ? 'ok' : failed ? 'bad' : 'spin';
+      if (leadKind !== card.leadKind) {
+        const lead = done ? h('span', { class: 'ok' }, icon('check')) : failed ? h('span', { class: 'bad' }, icon('alert')) : h('span', { class: 'spin', 'aria-hidden': 'true' });
+        if (card.lead) card.lead.replaceWith(lead);
+        else card.el.prepend(lead);
+        card.lead = lead;
+        card.leadKind = leadKind;
+      }
+      // the rest of the card after the icon (a spinner that stays keeps turning)
+      while (card.lead.nextSibling) card.lead.nextSibling.remove();
+      card.el.append(...[
+        h('div', { class: 'job-main' },
+          h('div', { class: 'job-name', title: j.name }, j.name || S.memory),
+          h('div', { class: 'job-sub' }, `${j.group} · ${j.stage || S.jobStatus[j.status] || j.status}`),
+          failed && j.error ? h('div', { class: 'job-err' }, j.error) : null,
+          done && j.episode ? h('button', { class: 'link small', type: 'button', onclick: () => openEpisode(j.group, j.episode) }, S.viewEpisode) : null),
+        j.done ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': S.dismiss, onclick: () => { jobs.delete(j.id); renderJobs(); } }, icon('x', 14)) : null,
+      ].filter(Boolean));
+    }
+    want.push(card.el);
+  }
+  for (const id of jobCards.keys()) if (!jobs.has(id)) jobCards.delete(id);
+  placeChildren(host, want);
 }
 
 /* ---- 8.10 access: shared pieces ----------------------------------------- */
@@ -4668,7 +5840,7 @@ function tokenState(t) {
 }
 const activeTokens = (u) => arr(u.tokens).filter((t) => tokenState(t) === 'active').length;
 /** Tokens (never their secrets): name, prefix, reach, dates, state, and Revoke. */
-function tokenTable(tokens, { label, currentId, onRevoke }) {
+function tokenTable(tokens, { label, currentId, onRevoke, onMode }) {
   const when = (v, text) => (v ? h('span', { title: fmtDateTime(ms(v)) }, text(ms(v))) : h('span', { class: 'muted' }, S.never));
   return dataTable({
     label,
@@ -4677,8 +5849,16 @@ function tokenTable(tokens, { label, currentId, onRevoke }) {
     rowClass: (t) => (tokenState(t) === 'active' ? null : 'dim-row'),
     empty: emptyState({ title: S.noTokens }),
     columns: [
+      { key: 'writer', label: S.writerLabel, render: (t) => t.source ? h('div', null,
+        h('strong', null, t.source.label), ' ', t.source.model || '', h('div', null, h('code', null, t.source.id)),
+        t.source.read ? h('small', null, S.allowedSources + ' · ' + t.source.read.join(', ')) : null) : S.unknownWriter },
       { key: 'name', label: S.colName, sortValue: (t) => String(t.name || '').toLowerCase(),
         render: (t) => h('span', { class: 'row' }, h('strong', null, t.name || S.unnamed), t.id === currentId ? badge(S.thisLogin, 'accent') : null) },
+      ...(onMode ? [{key:'search_profile',label:modeText.label,render:t=>{
+        if(t.id===currentId || tokenState(t)!=='active' || session.me.token.role || session.me.token.groups)
+          return modeText[t.search_profile] || modeText.inherit;
+        return profileSelect('token',t.id,t.search_profile,onMode);
+      }}] : []),
       { key: 'prefix', label: S.colPrefix, render: (t) => h('code', { title: t.id }, `${t.prefix || ''}…`) },
       { key: 'groups', label: S.colGroups,
         render: (t) => h('div', { class: 'validity' },
@@ -4694,7 +5874,7 @@ function tokenTable(tokens, { label, currentId, onRevoke }) {
           return badge(S.tokenState[st], st === 'active' ? 'green' : st === 'revoked' ? 'red' : 'slate', st === 'revoked' ? fmtDateTime(ms(t.revoked_at)) : undefined);
         } },
       { key: 'act', label: h('span', { class: 'sr-only' }, S.actions), cls: 'act',
-        render: (t) => (tokenState(t) === 'revoked' ? null : h('button', { class: 'btn btn-sm btn-danger', type: 'button', dataset: { k: `tok-rm:${t.id}` }, onclick: () => onRevoke(t) }, S.revoke)) },
+        render: (t) => (tokenState(t) === 'revoked' || t.oidc ? null : h('button', { class: 'btn btn-sm btn-danger', type: 'button', dataset: { k: `tok-rm:${t.id}` }, onclick: () => onRevoke(t) }, S.revoke)) },
     ],
   });
 }
@@ -4702,11 +5882,24 @@ function tokenTable(tokens, { label, currentId, onRevoke }) {
 function openTokenDialog({ title, nameRequired, create, onCreated }) {
   const name = h('input', { class: 'input', maxlength: 100, placeholder: S.tokenNamePh, autocomplete: 'off' });
   const groups = h('input', { class: 'input', placeholder: S.tokenGroupsPh, autocomplete: 'off', spellcheck: 'false' });
-  const role = roleSelect('', null, null, ['', 'reader', 'writer'], 'input');
+  const role = roleSelect('reader', null, null, ['reader', 'writer'], 'input');
+  const writer = h('input', { class: 'input', maxlength: 80, placeholder: 'Claude Code, Codex, …' });
+  const model = h('input', { class: 'input', maxlength: 80 });
+  const reuse = h('input', { class: 'input', placeholder: 'src_…', spellcheck: 'false' });
+  reuse.oninput = () => { writer.disabled = model.disabled = !!reuse.value.trim(); };
+  const allowed = h('input', { class: 'input', placeholder: 'src_…', spellcheck: 'false' });
+  allowed.oninput = () => {
+    role.disabled = !!allowed.value.trim();
+    if (role.disabled) role.value = 'reader';
+  };
   const dg = h('input', { class: 'input', placeholder: S.optional, autocomplete: 'off', spellcheck: 'false' });
   const days = h('input', { class: 'input', type: 'number', min: 1, max: 3650, step: 1, inputmode: 'numeric', placeholder: S.never });
   const body = h('div', { class: 'form' },
     field(nameRequired ? S.fTokenName : `${S.fTokenName} (${S.optional})`, name),
+    h('div', { class: 'grid2' }, field(S.writerLabel, writer), field(S.modelLabel, model)),
+    !session.me.token.groups && !session.me.token.role ? field(cn?'沿用来源 ID（可选）':'Reuse source ID (optional)', reuse,
+      h('div', { class: 'help' }, cn?'更换凭据时保留来源归属。请另行撤销旧凭据。':'Keep source history when replacing a token. Revoke the old token separately.')) : null,
+    field(S.allowedSources, allowed, h('div', { class: 'help' }, S.sourceHelp)),
     field(S.fTokenGroups, groups, h('div', { class: 'help' }, S.tokenGroupsHelp)),
     h('div', { class: 'grid2' },
       field(S.fTokenRole, role, h('div', { class: 'help' }, S.tokenRoleHelp)),
@@ -4723,6 +5916,10 @@ function openTokenDialog({ title, nameRequired, create, onCreated }) {
       else if (nameRequired) { d.setError(S.nameRequired); name.focus(); return; }
       const gs = [...new Set(groups.value.split(',').map((s) => s.trim()).filter(Boolean))];
       if (gs.length) b.groups = gs;
+      if (reuse.value.trim()) b.reuse_source = reuse.value.trim();
+      if (writer.value.trim()) b.source_label = writer.value.trim();
+      if (model.value.trim()) b.model_label = model.value.trim();
+      if (allowed.value.trim()) b.read_sources = allowed.value.split(',').map(id => id.trim());
       if (role.value) b.role = role.value;
       if (dg.value.trim()) b.default_group = dg.value.trim();
       if (days.value.trim()) {
@@ -4754,43 +5951,49 @@ function MembersView(root) {
   const ctl = new AbortController();
   let destroyed = false;
   const self = selfName();
-  const admin = !!(session.me && session.me.admin);
-  const userIn = h('input', { class: 'input', placeholder: S.memberUserPh, 'aria-label': S.colUser, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', maxlength: 64 });
-  const roleSel = roleSelect('reader', null, S.colRole, undefined, 'input');
-  const addBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('plus'), S.addMember);
-  const form = h('form', { hidden: !canManage(group) }, userIn, roleSel, addBtn);
   const body = h('div', null, h('div', { class: 'card' }, skeletonRows(4)));
-  root.append(h('div', { class: 'page-head' },
-    h('div', null, h('h1', null, S.views.members), h('p', { class: 'muted small' }, S.membersSub)), form), body);
-  if (admin) {
-    // admins know every user: offer their names
-    const list = h('datalist', { id: `users-${++uidSeq}` });
-    userIn.setAttribute('list', list.id);
-    root.append(list);
-    api('GET', '/admin/users', { group: null, signal: ctl.signal, quiet: true })
-      .then((r) => fill(list, arr(r.users).map((u) => h('option', { value: u.name }))))
-      .catch(() => { /* typing the name works too */ });
-  }
+  const count=h('span',{class:'badge b-slate'});
+  let direct=new Set();
+  const invite=()=>{
+    const input=h('input',{class:'input',autocomplete:'off',maxlength:64,placeholder:S.memberUserPh});
+    const role=roleSelect('reader',null,S.colRole,undefined,'input');
+    const help=h('p',{class:'help'},S.roleTip.reader);
+    role.onchange=()=>{help.textContent=S.roleTip[role.value]};
+    const choices=h('div',{class:'row',style:{'flex-wrap':'wrap'}});
+    const find=debounce(async()=>{
+      const q=input.value.trim().toLowerCase();
+      if(q.length<3)return;
+      try{
+        const r=await api('GET','/groups/'+enc(group)+'/candidates',{group:null,query:{q},quiet:true,signal:ctl.signal});
+        if(input.value.trim().toLowerCase()!==q)return;
+        fill(choices,r.users.map(name=>h('button',{type:'button',class:'btn btn-sm',onclick:()=>{input.value=name;choices.replaceChildren()}},name)));
+      }catch(e){if(!isAbort(e))d.setError(e.message)}
+    },200);
+    input.oninput=()=>{choices.replaceChildren();find()};
+    const d=openDialog({title:S.addMember+' · '+group,body:h('div',{class:'form'},
+      field(S.colUser,input,h('p',{class:'help'},cn?'输入至少 3 个字符搜索。授权立即生效，不会发送邮件。':'Type 3 characters to search. Access is immediate. No email is sent.')),
+      choices,field(S.colRole,role,help)),actions:[h('button',{type:'submit',class:'btn btn-primary'},cn?'确认授权':'Grant access')],
+      onSubmit:async()=>{
+        const user=input.value.trim().toLowerCase();
+        if(!user)return d.setError(S.userRequired);
+        if(direct.has(user))return d.setError(cn?'已是项目成员，请在列表中修改角色。':'Already a member. Change the role in the list.');
+        d.setBusy(true);
+        try{
+          await api('POST',path,{group:null,quiet:true,body:{user,role:role.value}});
+          d.close();toast(S.memberSet(user,S.roles[role.value]),'ok');load();
+        }catch(e){d.setError(cn?({403:'不能修改自身权限或权限不足。',404:'账号不存在。',409:'该账号已停用。'}[e.status]||e.message):e.message)}
+        finally{d.setBusy(false)}
+      }});
+    input.focus();
+  };
+  root.append(h('div',{class:'page-head'},h('div',null,h('div',{class:'row'},h('h1',null,S.views.members),count),
+    h('p',{class:'muted small'},S.membersSub)),canManage(group)?h('button',{class:'btn btn-primary',type:'button',onclick:invite},icon('plus'),S.addMember):null),body);
   const exact = (m) => m.pattern === group;
-  const editable = (m) => exact(m) && (admin || m.user !== self);
+  const editable = (m) => exact(m) && m.user !== self;
   const changed = (user) => {
     if (user === self) refreshMe();
     load();
   };
-  form.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const user = userIn.value.trim();
-    if (!user) { toast(S.userRequired, 'error'); userIn.focus(); return; }
-    addBtn.disabled = true;
-    try {
-      await api('POST', path, { group: null, body: { user, role: roleSel.value } });
-      toast(S.memberSet(user, S.roles[roleSel.value]), 'ok');
-      userIn.value = '';
-      changed(user);
-    } catch { /* toast shown */ } finally {
-      addBtn.disabled = false;
-    }
-  });
   async function setRole(m, role, sel) {
     sel.disabled = true;
     try {
@@ -4817,6 +6020,8 @@ function MembersView(root) {
     try {
       const r = await api('GET', path, { group: null, signal: ctl.signal, quiet: true });
       if (destroyed) return;
+      direct=new Set(arr(r.members).filter(exact).map(m=>m.user));
+      count.textContent=String(new Set(arr(r.members).map(m=>m.user)).size);
       // exact grants first for each user
       const rows = arr(r.members).slice().sort((a, b) => Number(exact(b)) - Number(exact(a)));
       body.replaceChildren(dataTable({
@@ -4827,6 +6032,7 @@ function MembersView(root) {
         columns: [
           { key: 'user', label: S.colUser, sortValue: (m) => String(m.user),
             render: (m) => h('span', { class: 'row' }, h('strong', null, m.user), m.user === self ? pill(S.you) : null) },
+          { key:'login',label:S.signIn,render:m=>m.oidc?'ZITADEL':'Token' },
           { key: 'role', label: S.colRole, firstDir: 'desc', sortValue: (m) => rank(m.role),
             render: (m) => (editable(m) ? roleSelect(m.role, (v, sel) => setRole(m, v, sel), S.roleFor(m.user)) : roleBadge(m.role)) },
           { key: 'grant', label: S.colGrant,
@@ -4851,7 +6057,7 @@ function MembersView(root) {
     onTime() { /* members have no time */ },
     onData() { /* nor do memories change them */ },
     onAccess: load,
-    focusSearch: () => userIn.focus(),
+    focusSearch: () => {if(canManage(group))invite()},
   };
 }
 
@@ -4860,14 +6066,16 @@ function AccessView(root) {
   const ctl = new AbortController();
   let destroyed = false;
   const me = session.me;
+  const system=state.view==='system';
   const wrap = h('div', { class: 'acc' });
-  root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, S.access), h('p', { class: 'muted small' }, S.accessSub))), wrap);
+  root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, system?S.system:S.access), h('p', { class: 'muted small' }, system?(cn?'管理账号、ZITADEL 登录和访问记录。项目权限单独授予。':'Manage accounts, ZITADEL sign-in and access history.'):S.accessSub))), wrap);
   const card = (title, action, ...content) => h('section', { class: 'card acc-card' }, h('div', { class: 'acc-head' }, h('h2', null, title), action), ...content);
   if (!me || session.mode !== 'login') {
     wrap.append(card(S.myAccount, null, h('p', { class: 'muted' }, S.noLoginNote), me ? grantChips(me.grants) : null));
     return { destroy() { destroyed = true; } };
   }
 
+  if(!system){
   /* my account */
   const tok = me.token || {};
   const dg = me.default_group;
@@ -4886,13 +6094,18 @@ function AccessView(root) {
     h('dt', null, S.fGrants),
     h('dd', null, grantChips(me.grants), h('p', { class: 'help', style: { 'margin-top': '6px' } }, me.user ? S.grantsHelp : S.envGrantsHelp)))));
 
+  if(tok.id && !me.preview && tok.search_profile) {
+    wrap.append(card(modeText.current,profileSelect('token',tok.id,tok.search_profile,()=>{
+      if (me.user && !me.token.source?.read) loadTokens();
+    }),h('p',{class:'muted small'},modeText.help)));
+  }
   /* my tokens */
   const tokensBody = h('div', null, skeletonRows(3));
   if (me.user) {
     const newBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: newMine }, icon('plus', 14), S.newToken);
     wrap.append(card(S.myTokens, newBtn, h('p', { class: 'muted small' }, S.tokensHelp), tokensBody));
   } else {
-    wrap.append(card(S.myTokens, null, h('p', { class: 'muted' }, S.envTokenNote)));
+    wrap.append(card(cn?'已授权应用':'Authorized apps', null, tokensBody));
   }
   function newMine() {
     openTokenDialog({
@@ -4913,22 +6126,28 @@ function AccessView(root) {
     });
   }
   async function loadTokens() {
-    if (!me.user) return;
+    if (me.preview) return;
     try {
       const r = await api('GET', '/me/tokens', { group: null, signal: ctl.signal, quiet: true });
       if (destroyed) return;
-      tokensBody.replaceChildren(tokenTable(r.tokens, { label: S.myTokens, currentId: tok.id, onRevoke: revokeMine }));
+      tokensBody.replaceChildren(tokenTable(r.tokens, { label: S.myTokens, currentId: tok.id, onRevoke: revokeMine, onMode: me.user ? loadTokens : null }));
     } catch (e) {
       if (isAbort(e) || destroyed) return;
       tokensBody.replaceChildren(e.status === 403 ? h('p', { class: 'muted' }, S.envTokenNote) : errorState(e, loadTokens));
     }
   }
 
+    loadTokens();
+    return {destroy(){destroyed=true;ctl.abort()},reload:loadTokens,onAccess:loadTokens};
+  }
+  if(!me.admin)return {destroy(){}};
+  const events=h('div');
   /* users (admins) */
   const usersBody = h('div', null, skeletonRows(4));
   if (me.admin) {
     const newBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openCreateUser() }, icon('plus', 14), S.newUser);
-    wrap.append(card(S.users, newBtn, h('p', { class: 'muted small' }, S.usersHelp), usersBody));
+    wrap.append(card(S.users, newBtn, h('p', { class: 'muted small' }, S.usersHelp), usersBody),
+      card(cn?'访问记录':'Access history',h('button',{class:'btn btn-sm',onclick:loadEvents},cn?'刷新':'Refresh'),events));
   }
   async function loadUsers() {
     if (!me.admin) return;
@@ -4946,6 +6165,7 @@ function AccessView(root) {
         columns: [
           { key: 'name', label: S.colName, sortValue: (u) => String(u.name),
             render: (u) => h('span', { class: 'row' }, h('strong', null, u.name), u.name === self ? pill(S.you) : null) },
+          { key:'oidc',label:S.signIn,render:u=>!u.oidc?'Token':u.oidc.paused?badge(cn?'已暂停':'Paused','slate'):badge('ZITADEL','green') },
           { key: 'admin', label: S.colAdmin, sortValue: (u) => (u.admin ? 0 : 1), render: (u) => (u.admin ? badge(S.adminBadge, 'accent') : h('span', { class: 'muted' }, '—')) },
           { key: 'state', label: S.colStatus, sortValue: (u) => (u.disabled ? 1 : 0),
             render: (u) => (u.disabled ? badge(S.disabledBadge, 'red') : badge(S.activeBadge, 'green')) },
@@ -4962,7 +6182,28 @@ function AccessView(root) {
       usersBody.replaceChildren(errorState(e, loadUsers));
     }
   }
-  const reload = () => { loadTokens(); loadUsers(); };
+  async function loadEvents(){
+    try{
+      const r=await api('GET','/admin/events',{group:null,quiet:true,signal:ctl.signal});
+      const action={signup:'自动开户',create:'新建账号',update:'更新账号',login:'单点登录',grant:'授权',remove:'移除授权',pause:'暂停登录',resume:'恢复登录',revoke:'撤销凭据'};
+      events.replaceChildren(dataTable({label:cn?'访问记录':'Access history',rows:r.events,
+        empty:emptyState({title:cn?'暂无记录':'No events'}),columns:[
+          {key:'time',label:cn?'时间':'Time',render:e=>fmtDateTime(ms(e.at))},
+          {key:'actor',label:cn?'操作人':'Actor',render:e=>cn&&e.actor==='system'?'系统':e.actor},
+          {key:'action',label:cn?'操作':'Action',render:e=>cn?action[e.action]||e.action:e.action},
+          {key:'target',label:cn?'涉及账号':'Account',render:e=>e.target},
+          {key:'detail',label:cn?'详情':'Details',render:e=>{
+            if(!cn)return e.detail||'—';
+            if(e.action==='grant')return e.detail.replace(/ · (reader|writer|owner)$/,(_,role)=>' · '+S.roles[role]);
+            if(e.action==='update'){
+              const fields=JSON.parse(e.detail);
+              return [fields.disabled===undefined?'':fields.disabled?'停用':'启用',fields.admin===undefined?'':fields.admin?'设为管理员':'取消管理员',fields.default_group].filter(Boolean).join(' · ')||'—';
+            }
+            return e.detail==='admin'?'管理员':e.detail||'—';
+          }}]}));
+    }catch(e){if(!isAbort(e))events.replaceChildren(errorState(e,loadEvents))}
+  }
+  const reload = () => { loadUsers(); loadEvents(); };
   reload();
   return {
     destroy() { destroyed = true; ctl.abort(); },
@@ -4980,7 +6221,10 @@ function openCreateUser() {
   const admin = h('input', { type: 'checkbox' });
   const ws = h('input', { type: 'checkbox', checked: true });
   const wsHelp = h('div', { class: 'help' }, S.workspaceHelp(''));
-  name.addEventListener('input', () => { wsHelp.textContent = S.workspaceHelp(name.value.trim()); });
+  // the workspace follows the default group, which is the name unless given
+  const syncWs = () => { wsHelp.textContent = S.workspaceHelp(dg.value.trim() || name.value.trim()); };
+  name.addEventListener('input', syncWs);
+  dg.addEventListener('input', syncWs);
   const body = h('div', { class: 'form' },
     field(S.fName, name, h('div', { class: 'help' }, S.userNameHelp)),
     field(`${S.fDefaultGroup} (${S.optional})`, dg),
@@ -5068,6 +6312,7 @@ function openUserDialog(name) {
       return;
     }
     const self = isSelf();
+    const toggle=u.oidc?.paused?(cn?'恢复登录':'Resume sign-in'):(cn?'暂停登录':'Pause sign-in');
     const adminBtn = h('button', { class: 'btn btn-sm', type: 'button', dataset: { k: 'admin' },
       onclick: () => change(() => post(userPath, { admin: !u.admin }), S.userUpdated, {
         title: u.admin ? S.removeAdmin : S.makeAdmin,
@@ -5089,7 +6334,10 @@ function openUserDialog(name) {
     dgIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); saveDg(); } });
     // grants
     const grants = arr(u.grants);
-    const grantRows = grants.map((g) => h('li', null,
+    const grantRows = grants.map((g) => self || !session.me.grants.some(x => x.role === 'owner' &&
+      (x.pattern === g.pattern || (x.pattern.endsWith('*') && g.pattern.startsWith(x.pattern.slice(0,-1)))))
+      ? h('li', null, h('code', {class:'grow'}, g.pattern), S.roles[g.role])
+      : h('li', null,
       h('code', { class: 'grow', title: g.pattern }, g.pattern),
       (() => {
         const sel = roleSelect(g.role, (v) => change(() => post('/admin/grants', { user: u.name, pattern: g.pattern, role: v }), S.grantSaved), S.roleFor(g.pattern));
@@ -5122,15 +6370,18 @@ function openUserDialog(name) {
         u.disabled ? badge(S.disabledBadge, 'red') : badge(S.activeBadge, 'green'),
         self ? pill(S.you) : null,
         h('span', { class: 'muted small' }, S.createdOn(fmtDay(ms(u.created_at))))),
+      u.oidc?section('ZITADEL',h('div',{class:'row'},badge(u.oidc.paused?(cn?'已暂停':'Paused'):(cn?'已绑定':'Linked'),u.oidc.paused?'slate':'green'),
+        self?null:h('button',{class:'btn btn-sm',type:'button',onclick:()=>change(()=>post(userPath+'/oidc',{paused:!u.oidc.paused}),S.userUpdated,
+          {title:toggle,text:toggle+' · '+u.name,confirmLabel:toggle,danger:!u.oidc.paused})},toggle))):null,
       section(S.accountSec, h('div', { class: 'row', style: { 'flex-wrap': 'wrap' } }, adminBtn, stateBtn)),
       section(S.fDefaultGroup, h('div', { class: 'row' }, dgIn,
         h('button', { class: 'btn btn-sm', type: 'button', dataset: { k: 'dg-save' }, onclick: saveDg }, S.save))),
       section(S.grantsN(grants.length),
         grants.length ? h('ul', { class: 'ulist' }, grantRows) : h('p', { class: 'muted small' }, S.noUserGrants),
-        h('div', { class: 'row' }, pat, patRole,
+        self ? null : h('div', { class: 'row' }, pat, patRole,
           h('button', { class: 'btn btn-sm', type: 'button', dataset: { k: 'grant-add' }, onclick: addGrant }, icon('plus', 14), S.addGrant))),
       section(S.tokensN(tokens.length),
-        h('div', { class: 'row' }, newTok),
+        self ? h('div', { class: 'row' }, newTok) : null,
         tokenTable(tokens, {
           label: S.tokensN(tokens.length),
           currentId: session.me && session.me.token && session.me.token.id,
@@ -5183,7 +6434,6 @@ function boot() {
   buildSidebar();
   buildTopbar();
   buildStrip();
-  rebuildLabelColors();
   window.addEventListener('hashchange', onUrl);
   window.addEventListener('popstate', onUrl);
   document.addEventListener('keydown', onGlobalKey);
@@ -5214,6 +6464,7 @@ else boot();
 <body>
 <div class="shell">
   <nav class="sidebar" id="sidebar" aria-label="Main"></nav>
+  <aside class="scope-pane" id="scope" hidden></aside>
   <div class="main">
     <header class="topbar" id="topbar"></header>
     <div class="strip" id="strip" hidden></div>

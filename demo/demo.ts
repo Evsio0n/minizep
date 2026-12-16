@@ -1,17 +1,7 @@
-import { Minizep, OllamaEmbedder, OpenAIEmbedder, FallbackEmbedder } from '../src/index.js';
+import { Minizep } from '../src/index.js';
 
-// 真实语义 embedding，优先使用集群上跑在 V100 上的 llama.cpp（OpenAI 兼容
-// /v1/embeddings，本地 11435），其次 ollama（11434），都不可用则降级 hashEmbed。
-// 端点由 MINIZEP_EMBED_URL 指定。降级到 hash 必须显式开启（allowHash），
-// 服务端不开：hash 向量与模型向量不在同一个空间。
-const embedder = new FallbackEmbedder(
-  [
-    new OpenAIEmbedder((process.env.MINIZEP_EMBED_URL ?? 'http://127.0.0.1:11435'), 'qwen3-embed'),
-    new OllamaEmbedder(),
-  ],
-  { allowHash: true },
-);
-const zep = new Minizep({ embedder });
+// The built-in mock extractor and hash embedder never call an external service.
+const zep = new Minizep();
 
 console.log('=== 1. 摄取：Alice 加入 Acme ===');
 await zep.ingest.addEpisode({
@@ -53,7 +43,7 @@ for (const f of await zep.factsAt(mid2024, 'demo')) {
 }
 
 console.log('\n=== 4. 混合检索 (BM25 + cosine + RRF) ===');
-console.log(`  embedder tier: ${(await embedder.embedTraced('探活')).tier}`);
+console.log('  embedder: hash (offline demo)');
 for (const q of ['Alice Acme work', '职业 工作 employer', 'who likes whom']) {
   console.log(`  -- query: "${q}"`);
   for (const r of await zep.searchFacts(q, { groupId: 'demo' })) {

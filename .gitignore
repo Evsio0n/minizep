@@ -3,3 +3,15 @@ dist/
 *.log
 .env
 *.tgz
+.env.*
+!.env.example
+*.token
+*.pem
+*.key
+*.dump
+*.pgpass
+*.bak
+.DS_Store
+coverage/
+.minizep/
+graph.json

@@ -27,11 +27,13 @@ log(`llm=${rt.llmLabel}`);
 
 const service = new MemoryService({
   zep: rt.zep,
+  searchSettings: rt.access,
   jobs: rt.jobs,
   persistence: rt.persistence,
   llmLabel: rt.llmLabel,
   storeLabel: rt.storeLabel,
   retryMax: envInt('MINIZEP_RETRY_MAX', 3),
+  retryIntervalMs: envInt('MINIZEP_RETRY_INTERVAL_MS', 600_000),
 });
 const stdio = await serveStdio({
   service,

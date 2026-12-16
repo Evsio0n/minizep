@@ -51,10 +51,16 @@ export function envInt(name: string, fallback: number): number {
 export async function runtimeFromEnv(): Promise<Runtime> {
   // Embedding tiers. The second tier is opt-in: an unreachable Ollama used to
   // cost a 3s health probe on every call before falling through.
+  const model = process.env.MINIZEP_EMBED_MODEL ?? 'qwen3-embed';
+  const databaseUrl = process.env.MINIZEP_DATABASE_URL ?? (await loadLocalDatabaseUrl());
+  const expectedDims = databaseUrl ? envInt('MINIZEP_EMBED_DIMS', 1024) : undefined;
+  const batchSize = envInt('MINIZEP_EMBED_BATCH_SIZE', model.startsWith('text-embedding-3-') ? 32 : 1);
   const embedTiers: Embedder[] = [
     new OpenAIEmbedder(
       process.env.MINIZEP_EMBED_URL ?? DEFAULT_EMBED_URL,
-      process.env.MINIZEP_EMBED_MODEL ?? 'qwen3-embed',
+      model,
+      undefined,
+      { batchSize, expectedDims },
     ),
   ];
   if (process.env.MINIZEP_OLLAMA_URL) embedTiers.push(new OllamaEmbedder(process.env.MINIZEP_OLLAMA_URL));
@@ -68,11 +74,10 @@ export async function runtimeFromEnv(): Promise<Runtime> {
 
   // Storage: Postgres when configured (concurrent-safe, survives restarts,
   // pgvector search), otherwise an in-memory graph snapshotted to JSON.
-  const databaseUrl = process.env.MINIZEP_DATABASE_URL ?? (await loadLocalDatabaseUrl());
   if (databaseUrl) {
     const store = new PostgresStore({
       connectionString: databaseUrl,
-      embeddingDims: envInt('MINIZEP_EMBED_DIMS', 1024),
+      embeddingDims: expectedDims,
     });
     await store.health(); // fail fast if the database is not reachable
     return {
